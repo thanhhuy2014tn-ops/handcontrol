@@ -10,7 +10,9 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Button
@@ -32,6 +34,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.Executors
+import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,8 +46,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = TextView(this).apply {
-            text = "1 ngón trỏ: Cuộn lên\n2 ngón (trỏ + giữa): Cuộn xuống\n\nBấm các nút dưới theo thứ tự:"
-            textSize = 18f
+            text = "• 1 ngón trỏ: Lướt lên\n" +
+                   "• 2 ngón (trỏ + giữa): Lướt xuống\n" +
+                   "• Chụm ngón cái + trỏ: Chạm (Play/Pause)\n" +
+                   "• Xòe 4-5 ngón: Tắt nhận diện\n\n" +
+                   "Bấm các nút dưới theo thứ tự:"
+            textSize = 17f
         }
 
         val btnPerm = Button(this).apply {
@@ -96,6 +103,7 @@ class HandTrackingService : Service(), LifecycleOwner {
     override val lifecycle: Lifecycle get() = lifecycleRegistry
 
     private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var handLandmarker: HandLandmarker? = null
     private var lastActionTime = 0L
 
@@ -109,6 +117,12 @@ class HandTrackingService : Service(), LifecycleOwner {
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
     }
 
+    private fun showToast(msg: String) {
+        mainHandler.post {
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun startForegroundNotification() {
         val channelId = "hand_control_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -117,7 +131,7 @@ class HandTrackingService : Service(), LifecycleOwner {
         }
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("HandControl đang chạy")
-            .setContentText("Đang nhận diện cử chỉ tay qua camera trước...")
+            .setContentText("Xòe bàn tay bất kỳ lúc nào để tắt.")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .build()
         startForeground(1, notification)
@@ -131,17 +145,38 @@ class HandTrackingService : Service(), LifecycleOwner {
             .setResultListener { result, _ ->
                 if (result.landmarks().isNotEmpty()) {
                     val lm = result.landmarks()[0]
+
+                    val pinchDist = hypot(lm[4].x() - lm[8].x(), lm[4].y() - lm[8].y())
+                    val isPinch = pinchDist < 0.06f
+
                     val indexUp = lm[8].y() < lm[6].y()
                     val middleUp = lm[12].y() < lm[10].y()
-                    val now = System.currentTimeMillis()
+                    val ringUp = lm[16].y() < lm[14].y()
+                    val pinkyUp = lm[20].y() < lm[18].y()
 
-                    if (now - lastActionTime > 1000) {
-                        if (indexUp && !middleUp) {
-                            GestureService.instance?.swipeDown()
-                            lastActionTime = now
-                        } else if (indexUp && middleUp) {
-                            GestureService.instance?.swipeUp()
-                            lastActionTime = now
+                    val now = System.currentTimeMillis()
+                    if (now - lastActionTime > 1200) {
+                        when {
+                            isPinch -> {
+                                GestureService.instance?.tapCenter()
+                                showToast("👌 Chạm (Play/Pause)")
+                                lastActionTime = now
+                            }
+                            indexUp && middleUp && ringUp && pinkyUp -> {
+                                showToast("✋ Đã tắt HandControl!")
+                                lastActionTime = now
+                                mainHandler.post { stopSelf() }
+                            }
+                            indexUp && !middleUp && !ringUp -> {
+                                GestureService.instance?.swipeDown()
+                                showToast("☝️ Lướt lên")
+                                lastActionTime = now
+                            }
+                            indexUp && middleUp && !ringUp -> {
+                                GestureService.instance?.swipeUp()
+                                showToast("✌️ Lướt xuống")
+                                lastActionTime = now
+                            }
                         }
                     }
                 }
