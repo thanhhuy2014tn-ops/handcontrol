@@ -44,4 +44,15 @@ class GestureService : AccessibilityService() {
             .build()
         dispatchGesture(gesture, null, null)
     }
+
+    fun tapCenter() {
+        val path = Path().apply {
+            moveTo(540f, 1100f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
 }
+
