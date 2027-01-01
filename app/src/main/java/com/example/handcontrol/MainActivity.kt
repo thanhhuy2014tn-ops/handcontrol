@@ -8,147 +8,79 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
-import android.util.Size
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.sqrt
 
-object GestureModel {
-    private const val PREF_NAME = "hand_ai_samples"
-    private const val KEY_DATA = "samples_data"
+object AiMemory {
+    private const val PREF = "ai_voice_prefs"
+    private const val KEY_API = "gemini_api_key"
+    private const val KEY_HISTORY = "chat_history"
 
-    data class Sample(val label: String, val features: FloatArray)
+    fun saveApiKey(ctx: Context, key: String) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY_API, key.trim()).apply()
+    }
 
-    val samples = mutableListOf<Sample>()
-    @Volatile var recordingLabel: String? = null
-    @Volatile var onSampleRecorded: ((String, Int) -> Unit)? = null
+    fun getApiKey(ctx: Context): String =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_API, "") ?: ""
 
-    fun extractFeatures(lm: List<NormalizedLandmark>): FloatArray {
-        val originX = lm[0].x()
-        val originY = lm[0].y()
-        val originZ = lm[0].z()
-        val scale = hypot(lm[9].x() - originX, lm[9].y() - originY).coerceAtLeast(0.05f)
+    fun loadHistory(ctx: Context): JSONArray {
+        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HISTORY, "[]") ?: "[]"
+        return try { JSONArray(raw) } catch (e: Exception) { JSONArray() }
+    }
 
-        val feat = FloatArray(63)
-        for (i in 0 until 21) {
-            feat[i * 3] = (lm[i].x() - originX) / scale
-            feat[i * 3 + 1] = (lm[i].y() - originY) / scale
-            feat[i * 3 + 2] = (lm[i].z() - originZ) / scale
+    fun appendHistory(ctx: Context, role: String, text: String) {
+        val arr = loadHistory(ctx)
+        val msg = JSONObject().apply {
+            put("role", role)
+            put("parts", JSONArray().put(JSONObject().put("text", text)))
         }
-        return feat
-    }
+        arr.put(msg)
 
-    fun addSample(context: Context, label: String, features: FloatArray) {
-        synchronized(samples) {
-            samples.add(Sample(label, features))
+        val trimmed = JSONArray()
+        val start = maxOf(0, arr.length() - 30)
+        for (i in start until arr.length()) {
+            trimmed.put(arr.getJSONObject(i))
         }
-        save(context)
-        val count = getCount(label)
-        onSampleRecorded?.invoke(label, count)
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY_HISTORY, trimmed.toString()).apply()
     }
 
-    fun getCount(label: String): Int = synchronized(samples) {
-        samples.count { it.label == label }
-    }
-
-    fun clearAll(context: Context) {
-        synchronized(samples) {
-            samples.clear()
-        }
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().remove(KEY_DATA).apply()
-    }
-
-    fun save(context: Context) {
-        val sb = StringBuilder()
-        synchronized(samples) {
-            for (s in samples) {
-                sb.append(s.label).append(":")
-                sb.append(s.features.joinToString(","))
-                sb.append(";")
-            }
-        }
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DATA, sb.toString()).apply()
-    }
-
-    fun load(context: Context) {
-        val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_DATA, "") ?: ""
-        synchronized(samples) {
-            samples.clear()
-            if (raw.isBlank()) return
-            for (item in raw.split(";")) {
-                if (item.isBlank()) continue
-                val parts = item.split(":")
-                if (parts.size != 2) continue
-                val label = parts[0]
-                val nums = parts[1].split(",").mapNotNull { it.toFloatOrNull() }
-                if (nums.size == 63) {
-                    samples.add(Sample(label, nums.toFloatArray()))
-                }
-            }
-        }
-    }
-
-    fun predict(features: FloatArray): String? {
-        val snapshot = synchronized(samples) { samples.toList() }
-        if (snapshot.isEmpty()) return null
-
-        val distances = snapshot.map { sample ->
-            var sum = 0f
-            for (i in 0 until 63) {
-                val d = features[i] - sample.features[i]
-                sum += d * d
-            }
-            sample.label to sqrt(sum)
-        }.sortedBy { it.second }
-
-        val k = minOf(5, distances.size)
-        val topK = distances.take(k)
-        if (topK.first().second > 2.2f) return null
-
-        return topK.groupingBy { it.first }.eachCount().maxByOrNull { it.value }?.key
+    fun clearHistory(ctx: Context) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY_HISTORY, "[]").apply()
     }
 }
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var tvStatus: TextView
-    private val uiHandler = Handler(Looper.getMainLooper())
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        GestureModel.load(this)
 
         val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
@@ -157,331 +89,343 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "HandControl AI (Tự học cử chỉ)"
+            text = "AI Trợ Lý Giọng Nói"
             textSize = 22f
             setPadding(0, 0, 0, 20)
         }
 
         val info = TextView(this).apply {
-            text = "Cách dùng:\n" +
-                   "1. Cấp quyền Camera & bật Hỗ trợ tiếp cận.\n" +
-                   "2. Bấm 'Bắt đầu chạy ngầm' để mở camera.\n" +
-                   "3. Giơ tay trước camera, bấm từng nút Học bên dưới (mỗi nút học ~2.5 giây).\n" +
-                   "4. Thoát ra lướt TikTok/Chrome luôn!"
+            text = "Vừa trò chuyện, vừa ra lệnh lướt video / mở app:\n" +
+                   "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
+                   "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
+                   "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
             textSize = 15f
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 20)
         }
 
-        tvStatus = TextView(this).apply {
-            textSize = 16f
-            setPadding(0, 0, 0, 24)
+        val edtKey = EditText(this).apply {
+            hint = "Dán Gemini API Key vào đây..."
+            setText(AiMemory.getApiKey(this@MainActivity))
         }
-        updateStatusText()
 
-        GestureModel.onSampleRecorded = { _, _ ->
-            uiHandler.post { updateStatusText() }
+        val btnSaveKey = Button(this).apply {
+            text = "Lưu API Key"
+            setOnClickListener {
+                AiMemory.saveApiKey(this@MainActivity, edtKey.text.toString())
+                Toast.makeText(this@MainActivity, "Đã lưu API Key!", Toast.LENGTH_SHORT).show()
+            }
         }
 
         val btnPerm = Button(this).apply {
-            text = "1. Cấp quyền Camera"
+            text = "1. Cấp quyền Micro"
             setOnClickListener {
-                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.CAMERA), 100)
+                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
             }
         }
 
         val btnAccess = Button(this).apply {
-            text = "2. Bật Hỗ trợ tiếp cận (HandControl)"
+            text = "2. Bật Hỗ trợ tiếp cận (AI Voice Control)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
 
         val btnStart = Button(this).apply {
-            text = "3. Bắt đầu chạy ngầm (Mở AI)"
+            text = "3. Bắt đầu chạy ngầm"
             setOnClickListener {
-                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                    val intent = Intent(this@MainActivity, HandTrackingService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-                    Toast.makeText(this@MainActivity, "Đã bật AI! Giờ có thể học mẫu hoặc thoát ra dùng.", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Hãy cấp quyền Camera trước!", Toast.LENGTH_SHORT).show()
+                AiMemory.saveApiKey(this@MainActivity, edtKey.text.toString())
+                if (AiMemory.getApiKey(this@MainActivity).isBlank()) {
+                    Toast.makeText(this@MainActivity, "Bạn chưa dán API Key!", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
                 }
-            }
-        }
-
-        val btnTrainRest = makeTrainButton("Học mẫu: Nghỉ / Bình thường", "rest")
-        val btnTrainPinch = makeTrainButton("Học mẫu: Chụm / Kéo (Giữ kéo & Chạm)", "pinch")
-        val btnTrainUp = makeTrainButton("Học mẫu: Lướt lên (Video trước)", "up")
-        val btnTrainDown = makeTrainButton("Học mẫu: Lướt xuống (Video mới)", "down")
-
-        val btnClear = Button(this).apply {
-            text = "Xóa toàn bộ mẫu đã học"
-            setOnClickListener {
-                GestureModel.clearAll(this@MainActivity)
-                updateStatusText()
-                Toast.makeText(this@MainActivity, "Đã xóa sạch mẫu AI", Toast.LENGTH_SHORT).show()
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    Toast.makeText(this@MainActivity, "Hãy cấp quyền Micro trước!", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val intent = Intent(this@MainActivity, VoiceChatService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                Toast.makeText(this@MainActivity, "AI đã bật! Giờ thoát ra nói chuyện hoặc ra lệnh nhé.", Toast.LENGTH_SHORT).show()
             }
         }
 
         val btnStop = Button(this).apply {
-            text = "Dừng chạy ngầm"
+            text = "Dừng lại"
             setOnClickListener {
-                stopService(Intent(this@MainActivity, HandTrackingService::class.java))
-                Toast.makeText(this@MainActivity, "Đã dừng HandControl", Toast.LENGTH_SHORT).show()
+                stopService(Intent(this@MainActivity, VoiceChatService::class.java))
+                Toast.makeText(this@MainActivity, "Đã tắt AI", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val btnClear = Button(this).apply {
+            text = "Xóa trí nhớ AI (Quên chuyện cũ)"
+            setOnClickListener {
+                AiMemory.clearHistory(this@MainActivity)
+                Toast.makeText(this@MainActivity, "AI đã quên hết chuyện cũ!", Toast.LENGTH_SHORT).show()
             }
         }
 
         layout.addView(title)
         layout.addView(info)
-        layout.addView(tvStatus)
+        layout.addView(edtKey)
+        layout.addView(btnSaveKey)
         layout.addView(btnPerm)
         layout.addView(btnAccess)
         layout.addView(btnStart)
-        layout.addView(btnTrainRest)
-        layout.addView(btnTrainPinch)
-        layout.addView(btnTrainUp)
-        layout.addView(btnTrainDown)
-        layout.addView(btnClear)
         layout.addView(btnStop)
+        layout.addView(btnClear)
 
         scroll.addView(layout)
         setContentView(scroll)
     }
-
-    private fun makeTrainButton(title: String, label: String): Button {
-        return Button(this).apply {
-            text = title
-            setOnClickListener {
-                GestureModel.recordingLabel = label
-                Toast.makeText(this@MainActivity, "Đang ghi mẫu '$label'... Giữ tay trong 2.5 giây!", Toast.LENGTH_SHORT).show()
-                uiHandler.postDelayed({
-                    if (GestureModel.recordingLabel == label) {
-                        GestureModel.recordingLabel = null
-                        Toast.makeText(this@MainActivity, "Đã xong ghi mẫu '$label'!", Toast.LENGTH_SHORT).show()
-                    }
-                }, 2500)
-            }
-        }
-    }
-
-    private fun updateStatusText() {
-        tvStatus.text = "Số mẫu AI đã học:\n" +
-            "• Nghỉ: ${GestureModel.getCount("rest")} mẫu\n" +
-            "• Chụm / Kéo: ${GestureModel.getCount("pinch")} mẫu\n" +
-            "• Lướt lên: ${GestureModel.getCount("up")} mẫu\n" +
-            "• Lướt xuống: ${GestureModel.getCount("down")} mẫu"
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        GestureModel.onSampleRecorded = null
-    }
 }
 
-class HandTrackingService : Service(), LifecycleOwner {
+class VoiceChatService : Service(), TextToSpeech.OnInitListener {
     companion object {
-        const val ACTION_STOP = "com.example.handcontrol.ACTION_STOP"
+        const val ACTION_STOP = "com.example.handcontrol.STOP_VOICE"
     }
 
-    private val lifecycleRegistry = LifecycleRegistry(this)
-    override val lifecycle: Lifecycle get() = lifecycleRegistry
-
-    private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var handLandmarker: HandLandmarker? = null
-    private var currentToast: Toast? = null
-
-    private var isPinching = false
-    private var pinchStartTime = 0L
-    private var pinchStartY = 0f
-    private var hasDragged = false
-    private var emptyFrames = 0
-
-    private var lastActionTime = 0L
-    private var lastPinchReleaseTime = 0L
-    private var lastRecordTime = 0L
-
-    private val recentLabels = ArrayDeque<String>()
+    private val networkExecutor = Executors.newSingleThreadExecutor()
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var isRunning = false
+    private var isSpeaking = false
 
     override fun onCreate() {
         super.onCreate()
-        GestureModel.load(this)
-        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        isRunning = true
         startForegroundNotification()
-        setupMediaPipe()
-        startCamera()
-        lifecycleRegistry.currentState = Lifecycle.State.STARTED
-        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        tts = TextToSpeech(this, this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            showToast("Đã tắt HandControl")
             stopSelf()
             return START_NOT_STICKY
         }
         return START_STICKY
     }
 
-    private fun showToast(msg: String) {
-        mainHandler.post {
-            currentToast?.cancel()
-            currentToast = Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT)
-            currentToast?.show()
-        }
-    }
-
     private fun startForegroundNotification() {
-        val channelId = "hand_control_channel"
+        val channelId = "ai_voice_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "HandControl AI", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(channelId, "AI Voice Control", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
-
-        val stopIntent = Intent(this, HandTrackingService::class.java).apply { action = ACTION_STOP }
-        val stopPendingIntent = PendingIntent.getService(
+        val stopIntent = Intent(this, VoiceChatService::class.java).apply { action = ACTION_STOP }
+        val stopPending = PendingIntent.getService(
             this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("HandControl AI đang chạy")
-            .setContentText("Đang nhận diện cử chỉ bạn đã dạy.")
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPendingIntent)
+            .setContentTitle("AI đang lắng nghe...")
+            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh lướt, mở app.")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
-        startForeground(1, notification)
+        startForeground(2, notification)
     }
 
-    private fun setupMediaPipe() {
-        val options = HandLandmarker.HandLandmarkerOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-            .setRunningMode(RunningMode.LIVE_STREAM)
-            .setNumHands(1)
-            .setMinHandDetectionConfidence(0.45f)
-            .setMinHandPresenceConfidence(0.45f)
-            .setMinTrackingConfidence(0.45f)
-            .setResultListener { result, _ ->
-                val now = System.currentTimeMillis()
-                if (result.landmarks().isEmpty()) {
-                    recentLabels.clear()
-                    if (isPinching) {
-                        emptyFrames++
-                        if (emptyFrames >= 5) {
-                            GestureService.instance?.endDrag()
-                            isPinching = false
-                            lastPinchReleaseTime = now
-                            emptyFrames = 0
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale("vi", "VN")
+            tts?.setSpeechRate(1.1f)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { isSpeaking = true }
+                override fun onDone(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isRunning) mainHandler.postDelayed({ startListening() }, 400)
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isRunning) mainHandler.postDelayed({ startListening() }, 500)
+                }
+            })
+            speak("Chào bạn, mình sẵn sàng rồi, bạn cần gì cứ nói nhé!")
+        } else {
+            startListening()
+        }
+    }
+
+    private fun speak(text: String) {
+        mainHandler.post {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai_reply_${System.currentTimeMillis()}")
+        }
+    }
+
+    private fun openApp(appName: String): Boolean {
+        val packages = when (appName.lowercase()) {
+            "youtube" -> listOf("com.google.android.youtube")
+            "tiktok" -> listOf("com.ss.android.ugc.trill", "com.zhiliaoapp.musically")
+            "chrome" -> listOf("com.android.chrome")
+            "facebook" -> listOf("com.facebook.katana")
+            "zalo" -> listOf("com.zing.zalo")
+            else -> emptyList()
+        }
+        for (pkg in packages) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun executeCommandTag(tag: String) {
+        mainHandler.post {
+            when {
+                tag == "SWIPE_NEXT" -> GestureService.instance?.swipeNext()
+                tag == "SWIPE_PREV" -> GestureService.instance?.swipePrev()
+                tag == "TAP" -> GestureService.instance?.tapCenter()
+                tag == "HOME" -> GestureService.instance?.goHome()
+                tag == "BACK" -> GestureService.instance?.goBack()
+                tag.startsWith("OPEN:") -> {
+                    val app = tag.removePrefix("OPEN:").trim()
+                    if (!openApp(app)) {
+                        Toast.makeText(applicationContext, "Không tìm thấy app $app", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startListening() {
+        if (!isRunning || isSpeaking) return
+        mainHandler.post {
+            try {
+                speechRecognizer?.destroy()
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+
+                    override fun onError(error: Int) {
+                        if (isRunning && !isSpeaking) {
+                            mainHandler.postDelayed({ startListening() }, 800)
                         }
                     }
-                    return@setResultListener
-                }
 
-                emptyFrames = 0
-                val lm = result.landmarks()[0]
-                val features = GestureModel.extractFeatures(lm)
-
-                val recLabel = GestureModel.recordingLabel
-                if (recLabel != null) {
-                    if (now - lastRecordTime > 100) {
-                        GestureModel.addSample(applicationContext, recLabel, features)
-                        lastRecordTime = now
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val spokenText = matches?.firstOrNull()?.trim()
+                        if (!spokenText.isNullOrEmpty()) {
+                            val lower = spokenText.lowercase(Locale("vi", "VN"))
+                            if (lower.contains("tạm biệt") || lower.contains("tắt đi") || lower.contains("ngủ đi")) {
+                                speak("Oke, khi nào cần cứ gọi mình nhé!")
+                                mainHandler.postDelayed({ stopSelf() }, 2500)
+                                return
+                            }
+                            askGemini(spokenText)
+                        } else if (isRunning) {
+                            mainHandler.postDelayed({ startListening() }, 500)
+                        }
                     }
-                    return@setResultListener
+
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                speechRecognizer?.startListening(intent)
+            } catch (e: Exception) {
+                if (isRunning) mainHandler.postDelayed({ startListening() }, 1500)
+            }
+        }
+    }
+
+    private fun askGemini(userText: String) {
+        networkExecutor.execute {
+            try {
+                val apiKey = AiMemory.getApiKey(applicationContext)
+                AiMemory.appendHistory(applicationContext, "user", userText)
+                val history = AiMemory.loadHistory(applicationContext)
+
+                val systemPrompt =
+                    "Bạn là trợ lý AI thân thiện trên điện thoại Android, nói chuyện tự nhiên bằng tiếng Việt, trả lời thật ngắn gọn (1-2 câu), không dùng dấu sao. " +
+                    "Nếu người dùng yêu cầu điều khiển điện thoại, hãy gắn ĐÚNG 1 thẻ lệnh sau vào ĐẦU câu trả lời: " +
+                    "[SWIPE_NEXT] (lướt xuống/qua video mới), " +
+                    "[SWIPE_PREV] (lướt lên/video trước), " +
+                    "[TAP] (dừng/phát video), " +
+                    "[HOME] (về màn hình chính), " +
+                    "[BACK] (quay lại), " +
+                    "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo]. " +
+                    "Ví dụ: '[SWIPE_NEXT] Qua video mới nè' hoặc '[OPEN:tiktok] Đang mở TikTok cho bạn'. Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
+
+                val body = JSONObject().apply {
+                    put("system_instruction", JSONObject().put(
+                        "parts", JSONArray().put(JSONObject().put("text", systemPrompt))
+                    ))
+                    put("contents", history)
                 }
 
-                val rawPred = GestureModel.predict(features) ?: "rest"
-                recentLabels.addLast(rawPred)
-                if (recentLabels.size > 3) recentLabels.removeFirst()
-                val label = recentLabels.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: "rest"
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    doOutput = true
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                }
 
-                val midY = (lm[4].y() + lm[8].y()) / 2f
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
 
-                if (!isPinching) {
-                    when (label) {
-                        "pinch" -> {
-                            isPinching = true
-                            pinchStartTime = now
-                            pinchStartY = midY
-                            hasDragged = false
-                            GestureService.instance?.beginDrag()
-                        }
-                        "up" -> {
-                            if (now - lastActionTime > 700 && now - lastPinchReleaseTime > 500) {
-                                GestureService.instance?.swipeDownLong()
-                                showToast("AI: Lướt lên (video trước)")
-                                lastActionTime = now
-                            }
-                        }
-                        "down" -> {
-                            if (now - lastActionTime > 700 && now - lastPinchReleaseTime > 500) {
-                                GestureService.instance?.swipeUpLong()
-                                showToast("AI: Lướt xuống (video mới)")
-                                lastActionTime = now
-                            }
-                        }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseStr = stream.bufferedReader().use { it.readText() }
+
+                if (code in 200..299) {
+                    val json = JSONObject(responseStr)
+                    val rawReply = json.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text")
+                        .replace("*", "")
+                        .trim()
+
+                    // Tách thẻ lệnh [ACTION] nếu AI có trả về
+                    val regex = Regex("^\\[([A-Z_:a-z]+)\\]\\s*")
+                    val match = regex.find(rawReply)
+                    val cleanReply = if (match != null) {
+                        executeCommandTag(match.groupValues[1])
+                        rawReply.removeRange(match.range).trim()
+                    } else {
+                        rawReply
+                    }
+
+                    AiMemory.appendHistory(applicationContext, "model", cleanReply)
+                    if (cleanReply.isNotEmpty()) {
+                        speak(cleanReply)
+                    } else if (isRunning) {
+                        mainHandler.postDelayed({ startListening() }, 400)
                     }
                 } else {
-                    if (label != "pinch") {
-                        val holdTime = now - pinchStartTime
-                        GestureService.instance?.endDrag()
-                        isPinching = false
-                        lastPinchReleaseTime = now
-                        if (!hasDragged && holdTime < 650) {
-                            showToast("AI: Chạm (Play/Pause)")
-                        } else if (hasDragged) {
-                            if (midY < pinchStartY) showToast("AI: Kéo lên (video mới)")
-                            else showToast("AI: Kéo xuống (video trước)")
-                        }
-                    } else {
-                        val deltaY = midY - pinchStartY
-                        if (abs(deltaY) > 0.03f) {
-                            hasDragged = true
-                            val sign = if (deltaY > 0f) 1f else -1f
-                            GestureService.instance?.updateDrag(deltaY - sign * 0.03f)
-                        }
-                    }
+                    speak("Mình hơi mất kết nối, bạn kiểm tra lại mạng hoặc API Key nhé.")
                 }
-            }
-            .build()
-        handLandmarker = HandLandmarker.createFromOptions(this, options)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun startCamera() {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-        cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-            val imageAnalysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(480, 360))
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-
-            imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
-                val rawBitmap = imageProxy.toBitmap()
-                val matrix = Matrix().apply { postRotate(rotation) }
-                val rotatedBitmap = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
-
-                val mpImage = BitmapImageBuilder(rotatedBitmap).build()
-                handLandmarker?.detectAsync(mpImage, SystemClock.uptimeMillis())
-                imageProxy.close()
-            }
-
-            try {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, imageAnalysis)
             } catch (e: Exception) {
-                e.printStackTrace()
+                speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
             }
-        }, ContextCompat.getMainExecutor(this))
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        GestureService.instance?.endDrag()
-        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
-        handLandmarker?.close()
-        cameraExecutor.shutdown()
+        isRunning = false
+        mainHandler.removeCallbacksAndMessages(null)
+        speechRecognizer?.destroy()
+        tts?.stop()
+        tts?.shutdown()
+        networkExecutor.shutdown()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
