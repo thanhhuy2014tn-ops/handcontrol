@@ -345,9 +345,12 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
     private fun askGemini(userText: String) {
         networkExecutor.execute {
             try {
-                val apiKey = AiMemory.getApiKey(applicationContext)
-                AiMemory.appendHistory(applicationContext, "user", userText)
+                val apiKey = AiMemory.getApiKey(applicationContext).trim()
                 val history = AiMemory.loadHistory(applicationContext)
+                history.put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                })
 
                 val systemPrompt =
                     "Bạn là trợ lý AI thân thiện trên điện thoại Android, nói chuyện tự nhiên bằng tiếng Việt, trả lời thật ngắn gọn (1-2 câu), không dùng dấu sao. " +
@@ -358,7 +361,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     "[HOME] (về màn hình chính), " +
                     "[BACK] (quay lại), " +
                     "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo]. " +
-                    "Ví dụ: '[SWIPE_NEXT] Qua video mới nè' hoặc '[OPEN:tiktok] Đang mở TikTok cho bạn'. Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
+                    "Ví dụ: '[SWIPE_NEXT] Qua video mới nè'. Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
 
                 val body = JSONObject().apply {
                     put("system_instruction", JSONObject().put(
@@ -380,7 +383,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseStr = stream.bufferedReader().use { it.readText() }
+                val responseStr = stream?.bufferedReader()?.use { it.readText() } ?: "Không có phản hồi"
 
                 if (code in 200..299) {
                     val json = JSONObject(responseStr)
@@ -393,7 +396,6 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         .replace("*", "")
                         .trim()
 
-                    // Tách thẻ lệnh [ACTION] nếu AI có trả về
                     val regex = Regex("^\\[([A-Z_:a-z]+)\\]\\s*")
                     val match = regex.find(rawReply)
                     val cleanReply = if (match != null) {
@@ -403,16 +405,25 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         rawReply
                     }
 
+                    AiMemory.appendHistory(applicationContext, "user", userText)
                     AiMemory.appendHistory(applicationContext, "model", cleanReply)
+
                     if (cleanReply.isNotEmpty()) {
                         speak(cleanReply)
                     } else if (isRunning) {
                         mainHandler.postDelayed({ startListening() }, 400)
                     }
                 } else {
-                    speak("Mình hơi mất kết nối, bạn kiểm tra lại mạng hoặc API Key nhé.")
+                    val shortErr = responseStr.take(120)
+                    mainHandler.post {
+                        Toast.makeText(applicationContext, "Lỗi HTTP $code: $shortErr", Toast.LENGTH_LONG).show()
+                    }
+                    speak("Bị lỗi mã $code rồi bạn ơi.")
                 }
             } catch (e: Exception) {
+                mainHandler.post {
+                    Toast.makeText(applicationContext, "Lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
                 speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
             }
         }
