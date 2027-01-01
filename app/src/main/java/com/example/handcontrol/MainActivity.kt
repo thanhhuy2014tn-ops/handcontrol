@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -33,6 +34,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -40,6 +44,7 @@ import java.util.concurrent.Executors
 object AiMemory {
     private const val PREF = "ai_voice_prefs"
     private const val KEY_API = "gemini_api_key"
+    private const val KEY_PC_IP = "pc_ip"
     private const val KEY_HISTORY = "chat_history"
 
     fun saveApiKey(ctx: Context, key: String) {
@@ -49,6 +54,14 @@ object AiMemory {
 
     fun getApiKey(ctx: Context): String =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_API, "") ?: ""
+
+    fun savePcIp(ctx: Context, ip: String) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PC_IP, ip.trim()).apply()
+    }
+
+    fun getPcIp(ctx: Context): String =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_PC_IP, "") ?: ""
 
     fun loadHistory(ctx: Context): JSONArray {
         val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_HISTORY, "[]") ?: "[]"
@@ -63,7 +76,6 @@ object AiMemory {
         }
         arr.put(msg)
 
-        // Chỉ giữ 6 câu gần nhất để AI suy nghĩ nhanh hơn gấp đôi
         val trimmed = JSONArray()
         val start = maxOf(0, arr.length() - 6)
         for (i in start until arr.length()) {
@@ -90,18 +102,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "AI Trợ Lý Giọng Nói (Agent)"
+            text = "AI Trợ Lý Giọng Nói (Agent + PC)"
             textSize = 22f
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 16)
         }
 
-        val info = TextView(this).apply {
-            text = "AI tự động làm nhiều bước liên tiếp (tìm kiếm, mở video, nhắn tin):\n" +
-                   "1. Dán Gemini API Key.\n" +
-                   "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
-                   "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
+        val myIp = try {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }?.hostAddress ?: "Chưa có Wi-Fi"
+        } catch (e: Exception) {
+            "Không rõ"
+        }
+
+        val tvMyIp = TextView(this).apply {
+            text = "IP điện thoại này: $myIp\n(Điền số này vào PHONE_IP trên máy tính)"
             textSize = 15f
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 16)
         }
 
         val edtKey = EditText(this).apply {
@@ -109,11 +126,17 @@ class MainActivity : AppCompatActivity() {
             setText(AiMemory.getApiKey(this@MainActivity))
         }
 
-        val btnSaveKey = Button(this).apply {
-            text = "Lưu API Key"
+        val edtPcIp = EditText(this).apply {
+            hint = "Nhập IP Máy tính (vd: 192.168.1.10)"
+            setText(AiMemory.getPcIp(this@MainActivity))
+        }
+
+        val btnSave = Button(this).apply {
+            text = "Lưu API Key & IP Máy tính"
             setOnClickListener {
                 AiMemory.saveApiKey(this@MainActivity, edtKey.text.toString())
-                Toast.makeText(this@MainActivity, "Đã lưu API Key!", Toast.LENGTH_SHORT).show()
+                AiMemory.savePcIp(this@MainActivity, edtPcIp.text.toString())
+                Toast.makeText(this@MainActivity, "Đã lưu cấu hình!", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -135,6 +158,7 @@ class MainActivity : AppCompatActivity() {
             text = "3. Bắt đầu chạy ngầm"
             setOnClickListener {
                 AiMemory.saveApiKey(this@MainActivity, edtKey.text.toString())
+                AiMemory.savePcIp(this@MainActivity, edtPcIp.text.toString())
                 if (AiMemory.getApiKey(this@MainActivity).isBlank()) {
                     Toast.makeText(this@MainActivity, "Bạn chưa dán API Key!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
@@ -166,9 +190,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         layout.addView(title)
-        layout.addView(info)
+        layout.addView(tvMyIp)
         layout.addView(edtKey)
-        layout.addView(btnSaveKey)
+        layout.addView(edtPcIp)
+        layout.addView(btnSave)
         layout.addView(btnPerm)
         layout.addView(btnAccess)
         layout.addView(btnStart)
@@ -189,6 +214,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
     private val networkExecutor = Executors.newSingleThreadExecutor()
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    private var serverSocket: ServerSocket? = null
     private var isRunning = false
     private var isSpeaking = false
 
@@ -196,6 +222,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         isRunning = true
         startForegroundNotification()
+        startPhoneServer()
         tts = TextToSpeech(this, this)
     }
 
@@ -219,17 +246,68 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("AI Agent đang lắng nghe...")
-            .setContentText("Hỗ trợ làm nhiều bước: tìm kiếm, mở video, nhắn tin.")
+            .setContentText("Đã mở cầu nối PC (Port 5001) & chế độ tự làm nhiều bước.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
         startForeground(2, notification)
     }
 
+    // Trạm nhận lệnh từ máy tính gửi sang (Port 5001)
+    private fun startPhoneServer() {
+        Thread {
+            try {
+                serverSocket = ServerSocket(5001)
+                while (isRunning) {
+                    val client = serverSocket?.accept() ?: break
+                    Thread {
+                        try {
+                            val reader = client.getInputStream().bufferedReader()
+                            var contentLen = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.lowercase().startsWith("content-length:")) {
+                                    contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLen > 0) {
+                                val buf = CharArray(contentLen)
+                                reader.read(buf, 0, contentLen)
+                                val cmd = String(buf).trim()
+                                if (cmd.isNotEmpty()) askGemini(cmd, 0)
+                            }
+                            client.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\nOK".toByteArray())
+                            client.close()
+                        } catch (_: Exception) {}
+                    }.start()
+                }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale("vi", "VN")
-            tts?.setSpeechRate(1.15f)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                tts?.setAudioAttributes(attrs)
+
+                val maleVoice = tts?.voices?.firstOrNull {
+                    it.locale.language == "vi" && (
+                        it.name.contains("vif", true) ||
+                        it.name.contains("male", true) ||
+                        it.name.contains("vnm", true)
+                    )
+                }
+                if (maleVoice != null) tts?.voice = maleVoice
+            }
+            tts?.setPitch(0.68f)
+            tts?.setSpeechRate(1.05f)
+
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) { isSpeaking = true }
                 override fun onDone(utteranceId: String?) {
@@ -242,7 +320,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     if (isRunning) mainHandler.postDelayed({ startListening() }, 450)
                 }
             })
-            speak("Mình sẵn sàng rồi, bạn cần gì cứ nói nhé!")
+            speak("Mình sẵn sàng rồi, bạn cần gì cứ nói nhé.")
         } else {
             startListening()
         }
@@ -250,7 +328,10 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         mainHandler.post {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai_reply_${System.currentTimeMillis()}")
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "ai_reply_${System.currentTimeMillis()}")
         }
     }
 
@@ -302,11 +383,29 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                 val content = tag.removePrefix("TYPE:").trim()
                 (GestureService.instance?.typeText(content) ?: false) to "Không thấy ô nhập chữ đang mở."
             }
+            tag.startsWith("PC_CMD:") -> {
+                val cmd = tag.removePrefix("PC_CMD:").trim()
+                val pcIp = AiMemory.getPcIp(applicationContext)
+                if (pcIp.isBlank()) {
+                    false to "Bạn chưa nhập IP máy tính."
+                } else {
+                    networkExecutor.execute {
+                        try {
+                            val c = URL("http://$pcIp:5000/cmd").openConnection() as HttpURLConnection
+                            c.requestMethod = "POST"
+                            c.doOutput = true
+                            c.connectTimeout = 5000
+                            OutputStreamWriter(c.outputStream, Charsets.UTF_8).use { it.write(cmd) }
+                            c.responseCode
+                        } catch (_: Exception) {}
+                    }
+                    true to ""
+                }
+            }
             else -> true to ""
         }
     }
 
-    // Thực thi danh sách nhiều lệnh liên tiếp (cách nhau 450ms) và tự lặp lại nếu có [CONTINUE]
     private fun executeTagSequence(
         tags: List<String>,
         shouldContinue: Boolean,
@@ -328,7 +427,6 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     Toast.makeText(applicationContext, lastFail, Toast.LENGTH_SHORT).show()
                     speak(lastFail)
                 } else if (shouldContinue && step < 4 && isRunning) {
-                    // Đợi 1.8 giây cho màn hình mới tải xong rồi tự quét làm tiếp bước sau
                     mainHandler.postDelayed({
                         askGemini(originalGoal, step + 1)
                     }, 1800)
@@ -367,7 +465,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         if (!spokenText.isNullOrEmpty()) {
                             val lower = spokenText.lowercase(Locale("vi", "VN"))
                             if (lower.contains("tạm biệt") || lower.contains("tắt đi") || lower.contains("ngủ đi")) {
-                                speak("Oke, khi nào cần cứ gọi mình nhé!")
+                                speak("Oke, khi nào cần cứ gọi mình nhé.")
                                 mainHandler.postDelayed({ stopSelf() }, 2500)
                                 return
                             }
@@ -381,116 +479,4 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
 
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                if (isRunning) mainHandler.postDelayed({ startListening() }, 1200)
-            }
-        }
-    }
-
-    private fun askGemini(userGoal: String, step: Int) {
-        networkExecutor.execute {
-            try {
-                val apiKey = AiMemory.getApiKey(applicationContext).trim()
-                val history = if (step == 0) AiMemory.loadHistory(applicationContext) else JSONArray()
-
-                val screenSummary = GestureService.instance?.scanScreenElements() ?: ""
-                val promptText = if (step == 0) {
-                    "$userGoal\n(Màn hình hiện tại: $screenSummary)"
-                } else {
-                    "Tiếp tục hoàn thành mục tiêu: '$userGoal' (Bước ${step + 1}/4).\n(Màn hình mới hiện tại: $screenSummary)\nNếu đã xong mục tiêu thì KHÔNG gắn [CONTINUE] và báo ngắn gọn."
-                }
-
-                history.put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", promptText)))
-                })
-
-                val systemPrompt =
-                    "Bạn là trợ lý AI Agent trên Android, trả lời tiếng Việt cực ngắn (1 câu), không dùng dấu sao. " +
-                    "Có thể gắn NHIỀU thẻ lệnh liên tiếp ở ĐẦU câu: " +
-                    "[TYPE:chữ] (gõ chữ), [ENTER] (bấm tìm kiếm/enter bàn phím), [CLEAR] (xóa chữ đang gõ), [FOCUS_INPUT] (bấm ô nhập chữ), " +
-                    "[CLICK_ID:số] (bấm nút đúng số trong 'Màn hình hiện tại'), [CLICK:tên] (bấm chữ trên màn hình), " +
-                    "[SWIPE_NEXT], [SWIPE_PREV], [TAP], [HOME], [BACK], [OPEN:youtube|tiktok|chrome|facebook|zalo]. " +
-                    "QUY TẮC QUAN TRỌNG: " +
-                    "- Gõ rồi gửi: gắn cả 2 thẻ [TYPE:nội dung] [CLICK_ID:số nút gửi]. " +
-                    "- Tìm kiếm trên YouTube/Google: gắn [TYPE:từ khóa] [ENTER]. " +
-                    "- Nếu mục tiêu cần chờ màn hình mới tải rồi làm tiếp (ví dụ bấm kính lúp rồi mới gõ, hoặc tìm xong rồi mới bấm mở video): gắn thêm thẻ [CONTINUE] ở cuối danh sách thẻ."
-
-                val body = JSONObject().apply {
-                    put("system_instruction", JSONObject().put(
-                        "parts", JSONArray().put(JSONObject().put("text", systemPrompt))
-                    ))
-                    put("contents", history)
-                }
-
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=$apiKey")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    doOutput = true
-                    connectTimeout = 20000
-                    readTimeout = 30000
-                }
-
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseStr = stream?.bufferedReader()?.use { it.readText() } ?: ""
-
-                if (code in 200..299) {
-                    val json = JSONObject(responseStr)
-                    val rawReply = json.getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text")
-                        .replace("*", "")
-                        .trim()
-
-                    val regex = Regex("\\[([^\\]]+)\\]")
-                                        val allTags = regex.findAll(rawReply).map { it.groupValues[1].trim() }.toList()
-                    val shouldContinue = allTags.contains("CONTINUE")
-                    val actionTags = allTags.filter { it != "CONTINUE" }
-                    val cleanReply = rawReply.replace(regex, "").trim()
-
-                    if (step == 0) {
-                        AiMemory.appendHistory(applicationContext, "user", userGoal)
-                        AiMemory.appendHistory(applicationContext, "model", cleanReply)
-                    }
-
-                    if (actionTags.isNotEmpty() || shouldContinue) {
-                        executeTagSequence(actionTags, shouldContinue, cleanReply, userGoal, step)
-                    } else if (cleanReply.isNotEmpty()) {
-                        speak(cleanReply)
-                    } else if (isRunning) {
-                        mainHandler.postDelayed({ startListening() }, 350)
-                    }
-                } else {
-                    speak("Bị lỗi mã $code rồi bạn ơi.")
-                }
-            } catch (e: Exception) {
-                speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
-        speechRecognizer?.destroy()
-        tts?.stop()
-        tts?.shutdown()
-        networkExecutor.shutdown()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_
