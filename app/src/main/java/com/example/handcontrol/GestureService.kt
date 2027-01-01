@@ -4,14 +4,20 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+
+data class ScreenElement(val id: Int, val label: String, val rect: Rect)
 
 class GestureService : AccessibilityService() {
     companion object {
         var instance: GestureService? = null
     }
+
+    @Volatile
+    private var lastElements: List<ScreenElement> = emptyList()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -67,14 +73,56 @@ class GestureService : AccessibilityService() {
         tapAt(screenW() * 0.5f, screenH() * 0.5f)
     }
 
-    fun clickByText(query: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val target = query.trim().lowercase()
-        if (target.isEmpty()) return false
+    // Quét danh sách tất cả các nút/biểu tượng đang hiện trên màn hình và đánh số
+    fun scanScreenElements(): String {
+        val root = rootInActiveWindow ?: return ""
+        val list = mutableListOf<ScreenElement>()
+        collectElements(root, list)
+        lastElements = list
 
-        val matchedNode = findNodeByText(root, target) ?: return false
+        if (list.isEmpty()) return ""
+        return list.joinToString(" | ") { "[${it.id}] ${it.label}" }
+    }
 
-        var clickable: AccessibilityNodeInfo? = matchedNode
+    private fun collectElements(node: AccessibilityNodeInfo?, list: MutableList<ScreenElement>) {
+        if (node == null || list.size >= 45) return
+
+        val text = node.text?.toString()?.trim() ?: ""
+        val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim() ?: ""
+        } else ""
+
+        val label = when {
+            text.isNotEmpty() -> text
+            desc.isNotEmpty() -> desc
+            hint.isNotEmpty() -> hint
+            else -> ""
+        }
+
+        if (label.isNotEmpty() && (node.isClickable || node.isEditable || desc.isNotEmpty())) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.width() > 10 && rect.height() > 10) {
+                val cleanLabel = label.replace("\n", " ").take(35)
+                list.add(ScreenElement(list.size + 1, cleanLabel, rect))
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            collectElements(node.getChild(i), list)
+        }
+    }
+
+    // Bấm chính xác vào nút theo số thứ tự AI đã chọn
+    fun clickById(id: Int): Boolean {
+        val item = lastElements.firstOrNull { it.id == id } ?: return false
+        tapAt(item.rect.exactCenterX(), item.rect.exactCenterY())
+        return true
+    }
+
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        var clickable: AccessibilityNodeInfo? = node
         while (clickable != null) {
             if (clickable.isClickable) {
                 if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -83,9 +131,8 @@ class GestureService : AccessibilityService() {
             }
             clickable = clickable.parent
         }
-
         val rect = Rect()
-        matchedNode.getBoundsInScreen(rect)
+        node.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
             tapAt(rect.exactCenterX(), rect.exactCenterY())
             return true
@@ -93,10 +140,24 @@ class GestureService : AccessibilityService() {
         return false
     }
 
-    // Tự động gõ chữ vào ô nhập liệu đang mở trên màn hình
+    fun clickByText(query: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = query.trim().lowercase()
+        if (target.isEmpty()) return false
+
+        val matchedNode = findNodeByText(root, target) ?: return false
+        return clickNode(matchedNode)
+    }
+
+    fun focusInputBox(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val editable = findEditableNode(root) ?: return false
+        editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        return clickNode(editable)
+    }
+
     fun typeText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
-        // Ưu tiên ô đang có con trỏ nhấp nháy, nếu không thì tìm ô EditText đầu tiên
         val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findEditableNode(root)
             ?: return false
@@ -106,6 +167,10 @@ class GestureService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun clearText(): Boolean {
+        return typeText("")
     }
 
     private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -122,8 +187,11 @@ class GestureService : AccessibilityService() {
         if (node == null) return null
         val text = node.text?.toString()?.lowercase() ?: ""
         val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.lowercase() ?: ""
+        } else ""
 
-        if (text.contains(target) || desc.contains(target)) {
+        if (text.contains(target) || desc.contains(target) || hint.contains(target)) {
             return node
         }
         for (i in 0 until node.childCount) {
