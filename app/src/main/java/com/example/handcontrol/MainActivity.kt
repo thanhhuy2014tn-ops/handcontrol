@@ -63,8 +63,9 @@ object AiMemory {
         }
         arr.put(msg)
 
+        // Chỉ giữ 6 câu gần nhất để AI suy nghĩ nhanh hơn gấp đôi
         val trimmed = JSONArray()
-        val start = maxOf(0, arr.length() - 30)
+        val start = maxOf(0, arr.length() - 6)
         for (i in start until arr.length()) {
             trimmed.put(arr.getJSONObject(i))
         }
@@ -89,14 +90,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "AI Trợ Lý Giọng Nói"
+            text = "AI Trợ Lý Giọng Nói (Agent)"
             textSize = 22f
             setPadding(0, 0, 0, 20)
         }
 
         val info = TextView(this).apply {
-            text = "AI tự đọc màn hình để bấm mọi nút/icon, gõ/xóa chữ, lướt video, mở app:\n" +
-                   "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
+            text = "AI tự động làm nhiều bước liên tiếp (tìm kiếm, mở video, nhắn tin):\n" +
+                   "1. Dán Gemini API Key.\n" +
                    "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
                    "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
             textSize = 15f
@@ -144,7 +145,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val intent = Intent(this@MainActivity, VoiceChatService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-                Toast.makeText(this@MainActivity, "AI đã bật! Giờ thoát ra nói chuyện hoặc ra lệnh nhé.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "AI đã bật! Giờ thoát ra ra lệnh nhé.", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -157,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnClear = Button(this).apply {
-            text = "Xóa trí nhớ AI (Quên chuyện cũ)"
+            text = "Xóa trí nhớ AI"
             setOnClickListener {
                 AiMemory.clearHistory(this@MainActivity)
                 Toast.makeText(this@MainActivity, "AI đã quên hết chuyện cũ!", Toast.LENGTH_SHORT).show()
@@ -217,8 +218,8 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
             this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("AI đang lắng nghe...")
-            .setContentText("Tự đọc màn hình để bấm nút, gõ/xóa chữ, lướt, mở app.")
+            .setContentTitle("AI Agent đang lắng nghe...")
+            .setContentText("Hỗ trợ làm nhiều bước: tìm kiếm, mở video, nhắn tin.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
@@ -228,20 +229,20 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale("vi", "VN")
-            tts?.setSpeechRate(1.1f)
+            tts?.setSpeechRate(1.15f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) { isSpeaking = true }
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
-                    if (isRunning) mainHandler.postDelayed({ startListening() }, 400)
+                    if (isRunning) mainHandler.postDelayed({ startListening() }, 350)
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     isSpeaking = false
-                    if (isRunning) mainHandler.postDelayed({ startListening() }, 500)
+                    if (isRunning) mainHandler.postDelayed({ startListening() }, 450)
                 }
             })
-            speak("Chào bạn, mình sẵn sàng rồi, bạn cần gì cứ nói nhé!")
+            speak("Mình sẵn sàng rồi, bạn cần gì cứ nói nhé!")
         } else {
             startListening()
         }
@@ -274,56 +275,71 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         return false
     }
 
-    private fun executeCommandAndSpeak(tag: String, replyText: String) {
-        mainHandler.post {
-            var ok = true
-            var failMsg = ""
-
-            when {
-                tag == "SWIPE_NEXT" -> GestureService.instance?.swipeNext()
-                tag == "SWIPE_PREV" -> GestureService.instance?.swipePrev()
-                tag == "TAP" -> GestureService.instance?.tapCenter()
-                tag == "HOME" -> GestureService.instance?.goHome()
-                tag == "BACK" -> GestureService.instance?.goBack()
-                tag == "FOCUS_INPUT" -> {
-                    ok = GestureService.instance?.focusInputBox() ?: false
-                    failMsg = "Mình không thấy ô nhập chữ nào trên màn hình."
-                }
-                tag == "CLEAR" -> {
-                    ok = GestureService.instance?.clearText() ?: false
-                    failMsg = "Mình không thấy ô chữ nào để xóa."
-                }
-                tag.startsWith("OPEN:") -> {
-                    val app = tag.removePrefix("OPEN:").trim()
-                    ok = openApp(app)
-                    failMsg = "Mình không tìm thấy ứng dụng $app trên máy."
-                }
-                tag.startsWith("CLICK_ID:") -> {
-                    val id = tag.removePrefix("CLICK_ID:").trim().toIntOrNull()
-                    ok = if (id != null) GestureService.instance?.clickById(id) ?: false else false
-                    failMsg = "Mình không bấm được nút đó trên màn hình."
-                }
-                tag.startsWith("CLICK:") -> {
-                    val target = tag.removePrefix("CLICK:").trim()
-                    ok = GestureService.instance?.clickByText(target) ?: false
-                    failMsg = "Mình không thấy nút $target trên màn hình."
-                }
-                tag.startsWith("TYPE:") -> {
-                    val content = tag.removePrefix("TYPE:").trim()
-                    ok = GestureService.instance?.typeText(content) ?: false
-                    failMsg = "Mình không thấy ô nhập chữ nào đang mở."
-                }
+    private fun runSingleTag(tag: String): Pair<Boolean, String> {
+        return when {
+            tag == "SWIPE_NEXT" -> { GestureService.instance?.swipeNext(); true to "" }
+            tag == "SWIPE_PREV" -> { GestureService.instance?.swipePrev(); true to "" }
+            tag == "TAP" -> { GestureService.instance?.tapCenter(); true to "" }
+            tag == "HOME" -> { GestureService.instance?.goHome(); true to "" }
+            tag == "BACK" -> { GestureService.instance?.goBack(); true to "" }
+            tag == "ENTER" -> { GestureService.instance?.pressEnter(); true to "" }
+            tag == "FOCUS_INPUT" -> (GestureService.instance?.focusInputBox() ?: false) to "Không thấy ô nhập chữ."
+            tag == "CLEAR" -> (GestureService.instance?.clearText() ?: false) to "Không thấy ô chữ để xóa."
+            tag.startsWith("OPEN:") -> {
+                val app = tag.removePrefix("OPEN:").trim()
+                openApp(app) to "Không tìm thấy app $app."
             }
+            tag.startsWith("CLICK_ID:") -> {
+                val id = tag.removePrefix("CLICK_ID:").trim().toIntOrNull()
+                val ok = if (id != null) GestureService.instance?.clickById(id) ?: false else false
+                ok to "Không bấm được nút đó."
+            }
+            tag.startsWith("CLICK:") -> {
+                val target = tag.removePrefix("CLICK:").trim()
+                (GestureService.instance?.clickByText(target) ?: false) to "Không thấy nút $target."
+            }
+            tag.startsWith("TYPE:") -> {
+                val content = tag.removePrefix("TYPE:").trim()
+                (GestureService.instance?.typeText(content) ?: false) to "Không thấy ô nhập chữ đang mở."
+            }
+            else -> true to ""
+        }
+    }
 
-            if (!ok) {
-                Toast.makeText(applicationContext, failMsg, Toast.LENGTH_SHORT).show()
-                speak(failMsg)
-            } else if (replyText.isNotEmpty()) {
-                speak(replyText)
-            } else if (isRunning) {
-                mainHandler.postDelayed({ startListening() }, 400)
+    // Thực thi danh sách nhiều lệnh liên tiếp (cách nhau 450ms) và tự lặp lại nếu có [CONTINUE]
+    private fun executeTagSequence(
+        tags: List<String>,
+        shouldContinue: Boolean,
+        replyText: String,
+        originalGoal: String,
+        step: Int
+    ) {
+        var idx = 0
+        var lastFail = ""
+
+        fun runNext() {
+            if (idx < tags.size) {
+                val (ok, failMsg) = runSingleTag(tags[idx])
+                if (!ok) lastFail = failMsg
+                idx++
+                mainHandler.postDelayed({ runNext() }, 450)
+            } else {
+                if (lastFail.isNotEmpty() && !shouldContinue) {
+                    Toast.makeText(applicationContext, lastFail, Toast.LENGTH_SHORT).show()
+                    speak(lastFail)
+                } else if (shouldContinue && step < 4 && isRunning) {
+                    // Đợi 1.8 giây cho màn hình mới tải xong rồi tự quét làm tiếp bước sau
+                    mainHandler.postDelayed({
+                        askGemini(originalGoal, step + 1)
+                    }, 1800)
+                } else if (replyText.isNotEmpty()) {
+                    speak(replyText)
+                } else if (isRunning) {
+                    mainHandler.postDelayed({ startListening() }, 350)
+                }
             }
         }
+        mainHandler.post { runNext() }
     }
 
     private fun startListening() {
@@ -341,7 +357,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
                     override fun onError(error: Int) {
                         if (isRunning && !isSpeaking) {
-                            mainHandler.postDelayed({ startListening() }, 800)
+                            mainHandler.postDelayed({ startListening() }, 700)
                         }
                     }
 
@@ -355,9 +371,9 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                                 mainHandler.postDelayed({ stopSelf() }, 2500)
                                 return
                             }
-                            askGemini(spokenText)
+                            askGemini(spokenText, 0)
                         } else if (isRunning) {
-                            mainHandler.postDelayed({ startListening() }, 500)
+                            mainHandler.postDelayed({ startListening() }, 400)
                         }
                     }
 
@@ -372,38 +388,39 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                 }
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
-                if (isRunning) mainHandler.postDelayed({ startListening() }, 1500)
+                if (isRunning) mainHandler.postDelayed({ startListening() }, 1200)
             }
         }
     }
 
-    private fun askGemini(userText: String) {
+    private fun askGemini(userGoal: String, step: Int) {
         networkExecutor.execute {
             try {
                 val apiKey = AiMemory.getApiKey(applicationContext).trim()
-                val history = AiMemory.loadHistory(applicationContext)
+                val history = if (step == 0) AiMemory.loadHistory(applicationContext) else JSONArray()
 
                 val screenSummary = GestureService.instance?.scanScreenElements() ?: ""
-                val enrichedText = if (screenSummary.isNotEmpty()) {
-                    "$userText\n(Các nút đang hiện trên màn hình: $screenSummary)"
+                val promptText = if (step == 0) {
+                    "$userGoal\n(Màn hình hiện tại: $screenSummary)"
                 } else {
-                    userText
+                    "Tiếp tục hoàn thành mục tiêu: '$userGoal' (Bước ${step + 1}/4).\n(Màn hình mới hiện tại: $screenSummary)\nNếu đã xong mục tiêu thì KHÔNG gắn [CONTINUE] và báo ngắn gọn."
                 }
 
                 history.put(JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", enrichedText)))
+                    put("parts", JSONArray().put(JSONObject().put("text", promptText)))
                 })
 
                 val systemPrompt =
-                    "Bạn là trợ lý AI trên điện thoại Android, nói tiếng Việt ngắn gọn (1-2 câu), không dùng dấu sao. " +
-                    "Khi người dùng ra lệnh, BẮT BUỘC chọn ĐÚNG 1 thẻ lệnh theo thứ tự ưu tiên sau và đặt ở ĐẦU câu: " +
-                    "1. Muốn gõ/viết chữ -> BẮT BUỘC dùng [TYPE:nội dung] (ví dụ [TYPE:chào bạn]). " +
-                    "2. Muốn xóa chữ/xóa tin nhắn đang gõ -> BẮT BUỘC dùng [CLEAR] (TUYỆT ĐỐI không bấm nút khác). " +
-                    "3. Muốn mở ô nhắn tin/ô nhập chữ -> dùng [FOCUS_INPUT]. " +
-                    "4. Điều khiển cơ bản -> [SWIPE_NEXT] (lướt xuống/video mới), [SWIPE_PREV] (lướt lên), [TAP] (dừng/phát), [HOME], [BACK], [OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo]. " +
-                    "5. Muốn bấm nút/biểu tượng cụ thể -> chỉ dùng [CLICK_ID:số] nếu thấy ĐÚNG tên trong danh sách màn hình; nếu không chắc chắn số nào thì dùng [CLICK:tên chữ trên màn hình]. " +
-                    "Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
+                    "Bạn là trợ lý AI Agent trên Android, trả lời tiếng Việt cực ngắn (1 câu), không dùng dấu sao. " +
+                    "Có thể gắn NHIỀU thẻ lệnh liên tiếp ở ĐẦU câu: " +
+                    "[TYPE:chữ] (gõ chữ), [ENTER] (bấm tìm kiếm/enter bàn phím), [CLEAR] (xóa chữ đang gõ), [FOCUS_INPUT] (bấm ô nhập chữ), " +
+                    "[CLICK_ID:số] (bấm nút đúng số trong 'Màn hình hiện tại'), [CLICK:tên] (bấm chữ trên màn hình), " +
+                    "[SWIPE_NEXT], [SWIPE_PREV], [TAP], [HOME], [BACK], [OPEN:youtube|tiktok|chrome|facebook|zalo]. " +
+                    "QUY TẮC QUAN TRỌNG: " +
+                    "- Gõ rồi gửi: gắn cả 2 thẻ [TYPE:nội dung] [CLICK_ID:số nút gửi]. " +
+                    "- Tìm kiếm trên YouTube/Google: gắn [TYPE:từ khóa] [ENTER]. " +
+                    "- Nếu mục tiêu cần chờ màn hình mới tải rồi làm tiếp (ví dụ bấm kính lúp rồi mới gõ, hoặc tìm xong rồi mới bấm mở video): gắn thêm thẻ [CONTINUE] ở cuối danh sách thẻ."
 
                 val body = JSONObject().apply {
                     put("system_instruction", JSONObject().put(
@@ -417,15 +434,15 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     doOutput = true
-                    connectTimeout = 30000
-                    readTimeout = 45000
+                    connectTimeout = 20000
+                    readTimeout = 30000
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
 
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseStr = stream?.bufferedReader()?.use { it.readText() } ?: "Không có phản hồi"
+                val responseStr = stream?.bufferedReader()?.use { it.readText() } ?: ""
 
                 if (code in 200..299) {
                     val json = JSONObject(responseStr)
@@ -439,34 +456,27 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         .trim()
 
                     val regex = Regex("\\[([^\\]]+)\\]")
-                    val match = regex.find(rawReply)
-                    val cleanReply = if (match != null) {
-                        rawReply.replace(regex, "").trim()
-                    } else {
-                        rawReply
+                                        val allTags = regex.findAll(rawReply).map { it.groupValues[1].trim() }.toList()
+                    val shouldContinue = allTags.contains("CONTINUE")
+                    val actionTags = allTags.filter { it != "CONTINUE" }
+                    val cleanReply = rawReply.replace(regex, "").trim()
+
+                    if (step == 0) {
+                        AiMemory.appendHistory(applicationContext, "user", userGoal)
+                        AiMemory.appendHistory(applicationContext, "model", cleanReply)
                     }
 
-                    AiMemory.appendHistory(applicationContext, "user", userText)
-                    AiMemory.appendHistory(applicationContext, "model", cleanReply)
-
-                    if (match != null) {
-                        executeCommandAndSpeak(match.groupValues[1], cleanReply)
+                    if (actionTags.isNotEmpty() || shouldContinue) {
+                        executeTagSequence(actionTags, shouldContinue, cleanReply, userGoal, step)
                     } else if (cleanReply.isNotEmpty()) {
                         speak(cleanReply)
                     } else if (isRunning) {
-                        mainHandler.postDelayed({ startListening() }, 400)
+                        mainHandler.postDelayed({ startListening() }, 350)
                     }
                 } else {
-                    val shortErr = responseStr.take(120)
-                    mainHandler.post {
-                        Toast.makeText(applicationContext, "Lỗi HTTP $code: $shortErr", Toast.LENGTH_LONG).show()
-                    }
                     speak("Bị lỗi mã $code rồi bạn ơi.")
                 }
             } catch (e: Exception) {
-                mainHandler.post {
-                    Toast.makeText(applicationContext, "Lỗi: ${e.message}", Toast.LENGTH_LONG).show()
-                }
                 speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
             }
         }
