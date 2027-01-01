@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = TextView(this).apply {
-            text = "Vừa trò chuyện, vừa ra lệnh gõ chữ / bấm nút / lướt video / mở app:\n" +
+            text = "AI tự đọc màn hình để bấm mọi nút/icon, gõ chữ, lướt video, mở app:\n" +
                    "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
                    "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
                    "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
@@ -218,7 +218,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("AI đang lắng nghe...")
-            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh gõ chữ, bấm nút, lướt, mở app.")
+            .setContentText("Tự đọc màn hình để bấm mọi nút, gõ chữ, lướt, mở app.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
@@ -274,34 +274,54 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         return false
     }
 
-    private fun executeCommandTag(tag: String) {
+    private fun executeCommandAndSpeak(tag: String, replyText: String) {
         mainHandler.post {
+            var ok = true
+            var failMsg = ""
+
             when {
                 tag == "SWIPE_NEXT" -> GestureService.instance?.swipeNext()
                 tag == "SWIPE_PREV" -> GestureService.instance?.swipePrev()
                 tag == "TAP" -> GestureService.instance?.tapCenter()
                 tag == "HOME" -> GestureService.instance?.goHome()
                 tag == "BACK" -> GestureService.instance?.goBack()
+                tag == "FOCUS_INPUT" -> {
+                    ok = GestureService.instance?.focusInputBox() ?: false
+                    failMsg = "Mình không thấy ô nhập chữ nào trên màn hình."
+                }
+                tag == "CLEAR" -> {
+                    ok = GestureService.instance?.clearText() ?: false
+                    failMsg = "Mình không thấy ô chữ nào để xóa."
+                }
                 tag.startsWith("OPEN:") -> {
                     val app = tag.removePrefix("OPEN:").trim()
-                    if (!openApp(app)) {
-                        Toast.makeText(applicationContext, "Không tìm thấy app $app", Toast.LENGTH_SHORT).show()
-                    }
+                    ok = openApp(app)
+                    failMsg = "Mình không tìm thấy ứng dụng $app trên máy."
+                }
+                tag.startsWith("CLICK_ID:") -> {
+                    val id = tag.removePrefix("CLICK_ID:").trim().toIntOrNull()
+                    ok = if (id != null) GestureService.instance?.clickById(id) ?: false else false
+                    failMsg = "Mình không bấm được nút đó trên màn hình."
                 }
                 tag.startsWith("CLICK:") -> {
                     val target = tag.removePrefix("CLICK:").trim()
-                    val ok = GestureService.instance?.clickByText(target) ?: false
-                    if (!ok) {
-                        Toast.makeText(applicationContext, "Không thấy nút '$target' trên màn hình", Toast.LENGTH_SHORT).show()
-                    }
+                    ok = GestureService.instance?.clickByText(target) ?: false
+                    failMsg = "Mình không thấy nút $target trên màn hình."
                 }
                 tag.startsWith("TYPE:") -> {
                     val content = tag.removePrefix("TYPE:").trim()
-                    val ok = GestureService.instance?.typeText(content) ?: false
-                    if (!ok) {
-                        Toast.makeText(applicationContext, "Không tìm thấy ô nhập chữ nào trên màn hình", Toast.LENGTH_SHORT).show()
-                    }
+                    ok = GestureService.instance?.typeText(content) ?: false
+                    failMsg = "Mình không thấy ô nhập chữ nào đang mở."
                 }
+            }
+
+            if (!ok) {
+                Toast.makeText(applicationContext, failMsg, Toast.LENGTH_SHORT).show()
+                speak(failMsg)
+            } else if (replyText.isNotEmpty()) {
+                speak(replyText)
+            } else if (isRunning) {
+                mainHandler.postDelayed({ startListening() }, 400)
             }
         }
     }
@@ -362,22 +382,33 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
             try {
                 val apiKey = AiMemory.getApiKey(applicationContext).trim()
                 val history = AiMemory.loadHistory(applicationContext)
+
+                // Quét các nút đang hiện trên màn hình để gửi kèm cho AI (không lưu vào bộ nhớ dài hạn)
+                val screenSummary = GestureService.instance?.scanScreenElements() ?: ""
+                val enrichedText = if (screenSummary.isNotEmpty()) {
+                    "$userText\n(Các nút đang hiện trên màn hình: $screenSummary)"
+                } else {
+                    userText
+                }
+
                 history.put(JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                    put("parts", JSONArray().put(JSONObject().put("text", enrichedText)))
                 })
 
                 val systemPrompt =
                     "Bạn là trợ lý AI thân thiện trên điện thoại Android, nói chuyện tự nhiên bằng tiếng Việt, trả lời thật ngắn gọn (1-2 câu), không dùng dấu sao. " +
                     "Nếu người dùng yêu cầu điều khiển điện thoại, hãy gắn ĐÚNG 1 thẻ lệnh sau vào ĐẦU câu trả lời: " +
+                    "[CLICK_ID:số] (ƯU TIÊN DÙNG: chọn số thứ tự của nút/biểu tượng phù hợp nhất trong danh sách 'Các nút đang hiện trên màn hình' dù tên nút là tiếng Anh hay tiếng Việt, ví dụ [CLICK_ID:3]), " +
                     "[SWIPE_NEXT] (lướt xuống/qua video mới), " +
                     "[SWIPE_PREV] (lướt lên/video trước), " +
                     "[TAP] (dừng/phát video), " +
                     "[HOME] (về màn hình chính), " +
                     "[BACK] (quay lại), " +
                     "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo], " +
-                    "[CLICK:tên nút] (bấm vào bất kỳ nút hoặc chữ nào đang hiện trên màn hình, ví dụ [CLICK:Thích], [CLICK:Tìm kiếm], [CLICK:Bỏ qua], [CLICK:Gửi]), " +
-                    "[TYPE:nội dung] (gõ chữ vào ô tìm kiếm hoặc ô nhắn tin đang mở trên màn hình, ví dụ [TYPE:nhạc chill]). " +
+                    "[FOCUS_INPUT] (bấm vào ô nhắn tin hoặc ô nhập chữ), " +
+                    "[CLEAR] (xóa chữ đang gõ), " +
+                    "[TYPE:nội dung] (gõ chữ vào ô đang mở, ví dụ [TYPE:nhạc chill]). " +
                     "Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
 
                 val body = JSONObject().apply {
@@ -416,45 +447,15 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     val regex = Regex("\\[([^\\]]+)\\]")
                     val match = regex.find(rawReply)
                     val cleanReply = if (match != null) {
-                        executeCommandTag(match.groupValues[1])
                         rawReply.replace(regex, "").trim()
                     } else {
                         rawReply
                     }
 
+                    // Chỉ lưu câu nói gốc của bạn vào trí nhớ cho gọn
                     AiMemory.appendHistory(applicationContext, "user", userText)
                     AiMemory.appendHistory(applicationContext, "model", cleanReply)
 
-                    if (cleanReply.isNotEmpty()) {
-                        speak(cleanReply)
-                    } else if (isRunning) {
-                        mainHandler.postDelayed({ startListening() }, 400)
-                    }
-                } else {
-                    val shortErr = responseStr.take(120)
-                    mainHandler.post {
-                        Toast.makeText(applicationContext, "Lỗi HTTP $code: $shortErr", Toast.LENGTH_LONG).show()
-                    }
-                    speak("Bị lỗi mã $code rồi bạn ơi.")
-                }
-            } catch (e: Exception) {
-                mainHandler.post {
-                    Toast.makeText(applicationContext, "Lỗi: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-                speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
-        speechRecognizer?.destroy()
-        tts?.stop()
-        tts?.shutdown()
-        networkExecutor.shutdown()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
+                    if (match != null) {
+                        executeCommandAndSpeak(match.groupValues[1], cleanReply)
+                
