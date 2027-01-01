@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = TextView(this).apply {
-            text = "Vừa trò chuyện, vừa ra lệnh lướt video / mở app:\n" +
+            text = "Vừa trò chuyện, vừa ra lệnh bấm mọi nút / lướt video / mở app:\n" +
                    "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
                    "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
                    "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
@@ -218,7 +218,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("AI đang lắng nghe...")
-            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh lướt, mở app.")
+            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh bấm nút, lướt, mở app.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
@@ -262,11 +262,12 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
             "zalo" -> listOf("com.zing.zalo")
             else -> emptyList()
         }
+        val ctx = GestureService.instance ?: applicationContext
         for (pkg in packages) {
-            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            val intent = ctx.packageManager.getLaunchIntentForPackage(pkg)
             if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                ctx.startActivity(intent)
                 return true
             }
         }
@@ -285,6 +286,13 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     val app = tag.removePrefix("OPEN:").trim()
                     if (!openApp(app)) {
                         Toast.makeText(applicationContext, "Không tìm thấy app $app", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                tag.startsWith("CLICK:") -> {
+                    val target = tag.removePrefix("CLICK:").trim()
+                    val ok = GestureService.instance?.clickByText(target) ?: false
+                    if (!ok) {
+                        Toast.makeText(applicationContext, "Không thấy nút '$target' trên màn hình", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -360,8 +368,9 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     "[TAP] (dừng/phát video), " +
                     "[HOME] (về màn hình chính), " +
                     "[BACK] (quay lại), " +
-                    "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo]. " +
-                    "Ví dụ: '[SWIPE_NEXT] Qua video mới nè'. Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
+                    "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo], " +
+                    "[CLICK:tên nút] (bấm vào bất kỳ nút hoặc chữ nào đang hiện trên màn hình, ví dụ [CLICK:Thích], [CLICK:Tìm kiếm], [CLICK:Bỏ qua], [CLICK:Bình luận]). " +
+                    "Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
 
                 val body = JSONObject().apply {
                     put("system_instruction", JSONObject().put(
@@ -396,11 +405,11 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         .replace("*", "")
                         .trim()
 
-                    val regex = Regex("^\\[([A-Z_:a-z]+)\\]\\s*")
+                    val regex = Regex("\\[([^\\]]+)\\]")
                     val match = regex.find(rawReply)
                     val cleanReply = if (match != null) {
                         executeCommandTag(match.groupValues[1])
-                        rawReply.removeRange(match.range).trim()
+                        rawReply.replace(regex, "").trim()
                     } else {
                         rawReply
                     }
@@ -441,3 +450,4 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+7l
