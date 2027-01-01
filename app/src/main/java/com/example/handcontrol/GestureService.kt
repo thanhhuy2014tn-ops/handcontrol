@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -28,7 +29,6 @@ class GestureService : AccessibilityService() {
     private fun screenW(): Float = resources.displayMetrics.widthPixels.toFloat()
     private fun screenH(): Float = resources.displayMetrics.heightPixels.toFloat()
 
-    // Hất nhanh & dài (110ms) để chắc chắn qua video mới
     fun swipeNext() {
         val w = screenW()
         val h = screenH()
@@ -42,7 +42,6 @@ class GestureService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    // Hất nhanh & dài về video trước
     fun swipePrev() {
         val w = screenW()
         val h = screenH()
@@ -56,7 +55,6 @@ class GestureService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    // Chạm tại tọa độ bất kỳ
     fun tapAt(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
@@ -65,12 +63,10 @@ class GestureService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    // Chạm giữa màn hình (Play / Pause)
     fun tapCenter() {
         tapAt(screenW() * 0.5f, screenH() * 0.5f)
     }
 
-    // Tự tìm và bấm bất kỳ nút/chữ nào trên màn hình
     fun clickByText(query: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val target = query.trim().lowercase()
@@ -78,7 +74,6 @@ class GestureService : AccessibilityService() {
 
         val matchedNode = findNodeByText(root, target) ?: return false
 
-        // Cách 1: Thử bấm trực tiếp hoặc bấm vào khung cha của nút đó
         var clickable: AccessibilityNodeInfo? = matchedNode
         while (clickable != null) {
             if (clickable.isClickable) {
@@ -89,7 +84,6 @@ class GestureService : AccessibilityService() {
             clickable = clickable.parent
         }
 
-        // Cách 2: Nếu nút bị khóa ACTION_CLICK -> lấy tọa độ tâm nút rồi chạm tay ảo
         val rect = Rect()
         matchedNode.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
@@ -97,6 +91,31 @@ class GestureService : AccessibilityService() {
             return true
         }
         return false
+    }
+
+    // Tự động gõ chữ vào ô nhập liệu đang mở trên màn hình
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        // Ưu tiên ô đang có con trỏ nhấp nháy, nếu không thì tìm ô EditText đầu tiên
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditableNode(root)
+            ?: return false
+
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val found = findEditableNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findNodeByText(node: AccessibilityNodeInfo?, target: String): AccessibilityNodeInfo? {
