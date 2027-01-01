@@ -73,18 +73,24 @@ class GestureService : AccessibilityService() {
         tapAt(screenW() * 0.5f, screenH() * 0.5f)
     }
 
+    // Quét tối đa 90 nút trên màn hình (lọc bỏ trùng lặp để thấy hết danh sách tin nhắn)
     fun scanScreenElements(): String {
         val root = rootInActiveWindow ?: return ""
         val list = mutableListOf<ScreenElement>()
-        collectElements(root, list)
+        val seen = mutableSetOf<String>()
+        collectElements(root, list, seen)
         lastElements = list
 
         if (list.isEmpty()) return ""
         return list.joinToString(" | ") { "[${it.id}] ${it.label}" }
     }
 
-    private fun collectElements(node: AccessibilityNodeInfo?, list: MutableList<ScreenElement>) {
-        if (node == null || list.size >= 45) return
+    private fun collectElements(
+        node: AccessibilityNodeInfo?,
+        list: MutableList<ScreenElement>,
+        seen: MutableSet<String>
+    ) {
+        if (node == null || list.size >= 90) return
 
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
@@ -103,13 +109,16 @@ class GestureService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (!rect.isEmpty && rect.width() > 10 && rect.height() > 10) {
-                val cleanLabel = label.replace("\n", " ").take(35)
-                list.add(ScreenElement(list.size + 1, cleanLabel, rect))
+                val cleanLabel = label.replace("\n", " ").take(32)
+                val key = "$cleanLabel@${rect.centerX() / 30}_${rect.centerY() / 30}"
+                if (seen.add(key)) {
+                    list.add(ScreenElement(list.size + 1, cleanLabel, rect))
+                }
             }
         }
 
         for (i in 0 until node.childCount) {
-            collectElements(node.getChild(i), list)
+            collectElements(node.getChild(i), list, seen)
         }
     }
 
@@ -167,9 +176,21 @@ class GestureService : AccessibilityService() {
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    fun clearText(): Boolean {
-        return typeText("")
+    // Bấm phím Enter / Tìm kiếm trên bàn phím ảo
+    fun pressEnter(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditableNode(root)
+        if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                return true
+            }
+        }
+        // Dự phòng: chạm vào góc dưới bên phải bàn phím (vị trí nút Tìm kiếm / Enter)
+        tapAt(screenW() * 0.91f, screenH() * 0.93f)
+        return true
     }
+
+    fun clearText(): Boolean = typeText("")
 
     private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
