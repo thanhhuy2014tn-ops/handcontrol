@@ -383,7 +383,6 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                 val apiKey = AiMemory.getApiKey(applicationContext).trim()
                 val history = AiMemory.loadHistory(applicationContext)
 
-                // Quét các nút đang hiện trên màn hình để gửi kèm cho AI (không lưu vào bộ nhớ dài hạn)
                 val screenSummary = GestureService.instance?.scanScreenElements() ?: ""
                 val enrichedText = if (screenSummary.isNotEmpty()) {
                     "$userText\n(Các nút đang hiện trên màn hình: $screenSummary)"
@@ -452,14 +451,17 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         rawReply
                     }
 
-                    // Chỉ lưu câu nói gốc của bạn vào trí nhớ cho gọn
                     AiMemory.appendHistory(applicationContext, "user", userText)
                     AiMemory.appendHistory(applicationContext, "model", cleanReply)
 
                     if (match != null) {
                         executeCommandAndSpeak(match.groupValues[1], cleanReply)
-                ], cleanReply)              
-                    } else {
+                    } else if (cleanReply.isNotEmpty()) {
+                        speak(cleanReply)
+                    } else if (isRunning) {
+                                                mainHandler.postDelayed({ startListening() }, 400)
+                    }
+                } else {
                     val shortErr = responseStr.take(120)
                     mainHandler.post {
                         Toast.makeText(applicationContext, "Lỗi HTTP $code: $shortErr", Toast.LENGTH_LONG).show()
@@ -487,5 +489,3 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-
-                
