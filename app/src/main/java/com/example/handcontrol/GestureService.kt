@@ -73,7 +73,6 @@ class GestureService : AccessibilityService() {
         tapAt(screenW() * 0.5f, screenH() * 0.5f)
     }
 
-    // Quét danh sách tất cả các nút/biểu tượng đang hiện trên màn hình và đánh số
     fun scanScreenElements(): String {
         val root = rootInActiveWindow ?: return ""
         val list = mutableListOf<ScreenElement>()
@@ -100,7 +99,7 @@ class GestureService : AccessibilityService() {
             else -> ""
         }
 
-        if (label.isNotEmpty() && (node.isClickable || node.isEditable || desc.isNotEmpty())) {
+        if (label.isNotEmpty()) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (!rect.isEmpty && rect.width() > 10 && rect.height() > 10) {
@@ -114,7 +113,6 @@ class GestureService : AccessibilityService() {
         }
     }
 
-    // Bấm chính xác vào nút theo số thứ tự AI đã chọn
     fun clickById(id: Int): Boolean {
         val item = lastElements.firstOrNull { it.id == id } ?: return false
         tapAt(item.rect.exactCenterX(), item.rect.exactCenterY())
