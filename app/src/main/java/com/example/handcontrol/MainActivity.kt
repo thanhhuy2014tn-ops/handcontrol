@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = TextView(this).apply {
-            text = "Vừa trò chuyện, vừa ra lệnh bấm mọi nút / lướt video / mở app:\n" +
+            text = "Vừa trò chuyện, vừa ra lệnh gõ chữ / bấm nút / lướt video / mở app:\n" +
                    "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
                    "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
                    "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
@@ -218,7 +218,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("AI đang lắng nghe...")
-            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh bấm nút, lướt, mở app.")
+            .setContentText("Nói chuyện tự nhiên hoặc ra lệnh gõ chữ, bấm nút, lướt, mở app.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
@@ -295,6 +295,13 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                         Toast.makeText(applicationContext, "Không thấy nút '$target' trên màn hình", Toast.LENGTH_SHORT).show()
                     }
                 }
+                tag.startsWith("TYPE:") -> {
+                    val content = tag.removePrefix("TYPE:").trim()
+                    val ok = GestureService.instance?.typeText(content) ?: false
+                    if (!ok) {
+                        Toast.makeText(applicationContext, "Không tìm thấy ô nhập chữ nào trên màn hình", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -369,7 +376,8 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     "[HOME] (về màn hình chính), " +
                     "[BACK] (quay lại), " +
                     "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo], " +
-                    "[CLICK:tên nút] (bấm vào bất kỳ nút hoặc chữ nào đang hiện trên màn hình, ví dụ [CLICK:Thích], [CLICK:Tìm kiếm], [CLICK:Bỏ qua], [CLICK:Bình luận]). " +
+                    "[CLICK:tên nút] (bấm vào bất kỳ nút hoặc chữ nào đang hiện trên màn hình, ví dụ [CLICK:Thích], [CLICK:Tìm kiếm], [CLICK:Bỏ qua], [CLICK:Gửi]), " +
+                    "[TYPE:nội dung] (gõ chữ vào ô tìm kiếm hoặc ô nhắn tin đang mở trên màn hình, ví dụ [TYPE:nhạc chill]). " +
                     "Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
 
                 val body = JSONObject().apply {
@@ -450,4 +458,3 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-
