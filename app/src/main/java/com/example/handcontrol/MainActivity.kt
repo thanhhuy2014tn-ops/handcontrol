@@ -370,13 +370,13 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     put("contents", history)
                 }
 
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=$apiKey")
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=$apiKey")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     doOutput = true
-                    connectTimeout = 15000
-                    readTimeout = 15000
+                    connectTimeout = 30000
+                    readTimeout = 45000
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
