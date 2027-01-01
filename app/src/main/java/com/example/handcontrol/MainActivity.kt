@@ -458,4 +458,5 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
                     if (match != null) {
                         executeCommandAndSpeak(match.groupValues[1], cleanReply)
+                ], cleanReply)
                 
