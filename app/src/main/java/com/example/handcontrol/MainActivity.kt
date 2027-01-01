@@ -458,5 +458,34 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
 
                     if (match != null) {
                         executeCommandAndSpeak(match.groupValues[1], cleanReply)
-                ], cleanReply)
+                ], cleanReply)              
+                    } else {
+                    val shortErr = responseStr.take(120)
+                    mainHandler.post {
+                        Toast.makeText(applicationContext, "Lỗi HTTP $code: $shortErr", Toast.LENGTH_LONG).show()
+                    }
+                    speak("Bị lỗi mã $code rồi bạn ơi.")
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    Toast.makeText(applicationContext, "Lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+                speak("Mạng hơi yếu, bạn nói lại giúp mình nhé.")
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        isRunning = false
+        mainHandler.removeCallbacksAndMessages(null)
+        speechRecognizer?.destroy()
+        tts?.stop()
+        tts?.shutdown()
+        networkExecutor.shutdown()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+
                 
