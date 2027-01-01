@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val info = TextView(this).apply {
-            text = "AI tự đọc màn hình để bấm mọi nút/icon, gõ chữ, lướt video, mở app:\n" +
+            text = "AI tự đọc màn hình để bấm mọi nút/icon, gõ/xóa chữ, lướt video, mở app:\n" +
                    "1. Dán Gemini API Key (lấy tại aistudio.google.com).\n" +
                    "2. Cấp quyền Micro & bật Hỗ trợ tiếp cận.\n" +
                    "3. Bấm Bắt đầu rồi thoát ra nói chuyện bình thường!"
@@ -218,7 +218,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
         )
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("AI đang lắng nghe...")
-            .setContentText("Tự đọc màn hình để bấm mọi nút, gõ chữ, lướt, mở app.")
+            .setContentText("Tự đọc màn hình để bấm nút, gõ/xóa chữ, lướt, mở app.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", stopPending)
             .build()
@@ -396,18 +396,13 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                 })
 
                 val systemPrompt =
-                    "Bạn là trợ lý AI thân thiện trên điện thoại Android, nói chuyện tự nhiên bằng tiếng Việt, trả lời thật ngắn gọn (1-2 câu), không dùng dấu sao. " +
-                    "Nếu người dùng yêu cầu điều khiển điện thoại, hãy gắn ĐÚNG 1 thẻ lệnh sau vào ĐẦU câu trả lời: " +
-                    "[CLICK_ID:số] (ƯU TIÊN DÙNG: chọn số thứ tự của nút/biểu tượng phù hợp nhất trong danh sách 'Các nút đang hiện trên màn hình' dù tên nút là tiếng Anh hay tiếng Việt, ví dụ [CLICK_ID:3]), " +
-                    "[SWIPE_NEXT] (lướt xuống/qua video mới), " +
-                    "[SWIPE_PREV] (lướt lên/video trước), " +
-                    "[TAP] (dừng/phát video), " +
-                    "[HOME] (về màn hình chính), " +
-                    "[BACK] (quay lại), " +
-                    "[OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo], " +
-                    "[FOCUS_INPUT] (bấm vào ô nhắn tin hoặc ô nhập chữ), " +
-                    "[CLEAR] (xóa chữ đang gõ), " +
-                    "[TYPE:nội dung] (gõ chữ vào ô đang mở, ví dụ [TYPE:nhạc chill]). " +
+                    "Bạn là trợ lý AI trên điện thoại Android, nói tiếng Việt ngắn gọn (1-2 câu), không dùng dấu sao. " +
+                    "Khi người dùng ra lệnh, BẮT BUỘC chọn ĐÚNG 1 thẻ lệnh theo thứ tự ưu tiên sau và đặt ở ĐẦU câu: " +
+                    "1. Muốn gõ/viết chữ -> BẮT BUỘC dùng [TYPE:nội dung] (ví dụ [TYPE:chào bạn]). " +
+                    "2. Muốn xóa chữ/xóa tin nhắn đang gõ -> BẮT BUỘC dùng [CLEAR] (TUYỆT ĐỐI không bấm nút khác). " +
+                    "3. Muốn mở ô nhắn tin/ô nhập chữ -> dùng [FOCUS_INPUT]. " +
+                    "4. Điều khiển cơ bản -> [SWIPE_NEXT] (lướt xuống/video mới), [SWIPE_PREV] (lướt lên), [TAP] (dừng/phát), [HOME], [BACK], [OPEN:youtube], [OPEN:tiktok], [OPEN:chrome], [OPEN:facebook], [OPEN:zalo]. " +
+                    "5. Muốn bấm nút/biểu tượng cụ thể -> chỉ dùng [CLICK_ID:số] nếu thấy ĐÚNG tên trong danh sách màn hình; nếu không chắc chắn số nào thì dùng [CLICK:tên chữ trên màn hình]. " +
                     "Nếu chỉ trò chuyện bình thường thì không gắn thẻ."
 
                 val body = JSONObject().apply {
@@ -459,7 +454,7 @@ class VoiceChatService : Service(), TextToSpeech.OnInitListener {
                     } else if (cleanReply.isNotEmpty()) {
                         speak(cleanReply)
                     } else if (isRunning) {
-                                                mainHandler.postDelayed({ startListening() }, 400)
+                        mainHandler.postDelayed({ startListening() }, 400)
                     }
                 } else {
                     val shortErr = responseStr.take(120)
