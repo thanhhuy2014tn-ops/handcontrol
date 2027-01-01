@@ -24,7 +24,6 @@ class GestureService : AccessibilityService() {
     private var startY = 1100f
     private var currentY = 1100f
     private var targetY = 1100f
-    private var lastVelocityY = 0f
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -53,32 +52,32 @@ class GestureService : AccessibilityService() {
         activeStroke = null
     }
 
-    // Vuốt dài sang video mới ở dưới (kéo màn hình lên)
+    // Vuốt dài & nhanh sang video mới ở dưới
     fun swipeUpLong() {
         if (isDragging || isStrokeInFlight) return
         val w = screenW()
         val h = screenH()
         val path = Path().apply {
-            moveTo(w * 0.5f, h * 0.82f)
-            lineTo(w * 0.5f, h * 0.16f)
+            moveTo(w * 0.5f, h * 0.88f)
+            lineTo(w * 0.5f, h * 0.10f)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 220))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 180))
             .build()
         dispatchGesture(gesture, null, null)
     }
 
-    // Vuốt dài về video trước ở trên (kéo màn hình xuống)
+    // Vuốt dài & nhanh về video trước ở trên
     fun swipeDownLong() {
         if (isDragging || isStrokeInFlight) return
         val w = screenW()
         val h = screenH()
         val path = Path().apply {
-            moveTo(w * 0.5f, h * 0.18f)
-            lineTo(w * 0.5f, h * 0.84f)
+            moveTo(w * 0.5f, h * 0.12f)
+            lineTo(w * 0.5f, h * 0.90f)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 220))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 180))
             .build()
         dispatchGesture(gesture, null, null)
     }
@@ -95,7 +94,6 @@ class GestureService : AccessibilityService() {
             startY = h * 0.5f
             currentY = startY
             targetY = startY
-            lastVelocityY = 0f
             pendingRelease = false
             isDragging = true
             isStrokeInFlight = true
@@ -113,20 +111,18 @@ class GestureService : AccessibilityService() {
         }
     }
 
-    // Cập nhật vị trí kéo theo tay (handDeltaY < 0: tay đưa lên -> kéo màn hình lên)
+    // Kéo theo tay với độ nhạy cao (5.5x)
     fun updateDrag(handDeltaY: Float) {
         handler.post {
             if (!isDragging) return@post
             val h = screenH()
-            val sensitivity = 3.5f
+            val sensitivity = 5.5f
             val rawY = startY + (handDeltaY * h * sensitivity)
-            val clamped = rawY.coerceIn(h * 0.06f, h * 0.94f)
-            lastVelocityY = clamped - targetY
-            targetY = clamped
+            targetY = rawY.coerceIn(h * 0.05f, h * 0.95f)
         }
     }
 
-    // Thả tay: kết thúc kéo (có quán tính) hoặc chạm nhanh Play/Pause
+    // Thả tay: tự hất mạnh qua video mới hoặc chạm nhanh Play/Pause
     fun endDrag() {
         handler.post {
             if (!isDragging) return@post
@@ -167,18 +163,17 @@ class GestureService : AccessibilityService() {
             val totalDragged = currentY - startY
             val absDragged = abs(totalDragged)
 
-            // Thêm quán tính nếu đã kéo một đoạn để video chuyển dứt khoát
-            val finalY = if (absDragged > h * 0.08f && totalDragged * lastVelocityY >= 0f) {
-                val push = if (totalDragged < 0f) -h * 0.25f else h * 0.25f
-                (currentY + push).coerceIn(h * 0.05f, h * 0.95f)
+            // Chỉ cần đã kéo quá 5% màn hình -> tự hất mạnh sát mép để chắc chắn qua video
+            val finalY = if (absDragged > h * 0.05f) {
+                if (totalDragged < 0f) h * 0.04f else h * 0.96f
             } else {
                 currentY
             }
 
-            if (finalY != currentY) {
+            if (abs(finalY - currentY) > 1f) {
                 path.lineTo(dragX, finalY)
             }
-            val releaseDuration = if (finalY != currentY) 90L else 20L
+            val releaseDuration = if (abs(finalY - currentY) > 1f) 80L else 20L
             val endStroke = prevStroke.continueStroke(path, 0, releaseDuration, false)
 
             isDragging = false
@@ -206,7 +201,7 @@ class GestureService : AccessibilityService() {
                 path.lineTo(dragX, nextY)
             }
             currentY = nextY
-            val nextStroke = prevStroke.continueStroke(path, 0, 45L, true)
+            val nextStroke = prevStroke.continueStroke(path, 0, 40L, true)
             activeStroke = nextStroke
             isStrokeInFlight = true
             val dispatched = dispatchGesture(
