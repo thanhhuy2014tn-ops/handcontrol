@@ -493,7 +493,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }.start()
     }
 
-    private fun askFreeAI(prompt: String, onReply: (String) -> Unit) {
+        private fun askFreeAI(prompt: String, onReply: (String) -> Unit) {
         updateStatus("AI đang suy nghĩ...")
         Thread {
             try {
@@ -510,4 +510,64 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         put("content", "Bạn là trợ lý AI tên Ultron, xưng 'mình', gọi 'bạn', trả lời cực ngắn 1-2 câu, không dùng dấu sao.")
                     })
                     chatHistory.takeLast(4).forEach { (r, t) ->
-                        put(JSONObject().apply { put("role", r); put("conten
+                        put(JSONObject().apply { put("role", r); put("content", t) })
+                    }
+                    put(JSONObject().apply { put("role", "user"); put("content", prompt) })
+                }
+                val body = JSONObject().apply {
+                    put("model", "openai")
+                    put("messages", messages)
+                }
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+                if (conn.responseCode in 200..299) {
+                    val res = conn.inputStream.bufferedReader().use { it.readText() }
+                    val clean = JSONObject(res)
+                        .getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                        .replace("*", "").trim()
+                    chatHistory.add("user" to prompt)
+                    chatHistory.add("assistant" to clean)
+                    runOnUiThread { onReply(clean) }
+                } else {
+                    runOnUiThread { onReply("Máy chủ AI đang bận, bạn thử nói lại nhé.") }
+                }
+            } catch (_: Exception) {
+                runOnUiThread { onReply("Mạng hơi yếu, bạn kiểm tra lại Wi-Fi nhé.") }
+            }
+        }.start()
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts.language = Locale("vi", "VN")
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { isSpeaking = true }
+                override fun onDone(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isVoiceRunning) scheduleRestartListening(250)
+                }
+                override fun onError(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isVoiceRunning) scheduleRestartListening(300)
+                }
+            })
+        }
+    }
+
+    private fun speak(text: String) {
+        isSpeaking = true
+        setBeepMute(false)
+        updateStatus("AI: $text")
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ULTRON_TTS")
+    }
+
+    override fun onDestroy() {
+        stopVoiceLoop()
+        stopHandTracking()
+        cameraExecutor.shutdown()
+        speechRecognizer?.destroy()
+        tts.shutdown()
+        super.onDestroy()
+    }
+}
