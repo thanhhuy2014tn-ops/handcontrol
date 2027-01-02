@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ultron 3D Hand Control</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      margin: 0; overflow: hidden; background: #040812; color: #eaf4ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    video { display: none; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10;
+    }
+    .title { font-weight: 700; font-size: 15px; color: #00d4ff; text-shadow: 0 0 10px rgba(0,212,255,0.6); }
+    .sub { font-size: 12px; color: #9bb8d3; margin-top: 3px; }
+    #controls {
+      position: fixed; bottom: 16px; left: 12px; right: 12px;
+      display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; z-index: 20;
+    }
+    .btn {
+      background: rgba(16, 30, 51, 0.85); color: #eaf4ff;
+      border: 1px solid rgba(0, 212, 255, 0.5); border-radius: 10px;
+      padding: 10px 14px; font-size: 13px; font-weight: 600;
+      backdrop-filter: blur(6px); cursor: pointer; transition: transform 0.1s, background 0.2s;
+    }
+    .btn.active { background: #ff6b2b; border-color: #ffb703; color: #000; }
+    .btn.hovered { transform: scale(1.08); border-color: #00ffcc; box-shadow: 0 0 14px #00ffcc; }
+    #cursor {
+      position: fixed; width: 22px; height: 22px; border-radius: 50%;
+      border: 2px solid #00ffcc; background: rgba(0, 255, 204, 0.2);
+      transform: translate(-50%, -50%); pointer-events: none; z-index: 30;
+      display: none; transition: width 0.08s, height 0.08s, background 0.08s;
+    }
+    #cursor.pinch {
+      width: 14px; height: 14px; background: #ff9f1c; border-color: #fff;
+      box-shadow: 0 0 16px #ff9f1c;
+    }
+    #startOverlay {
+      position: fixed; inset: 0; background: rgba(4, 8, 18, 0.92);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 50; text-align: center; padding: 24px;
+    }
+    #startBtn {
+      margin-top: 18px; padding: 14px 28px; font-size: 16px; font-weight: 700;
+      background: #00d4ff; color: #001219; border: none; border-radius: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="startOverlay">
+    <div style="font-size:22px; font-weight:800; color:#00d4ff;">ULTRON 3D + AIR MOUSE</div>
+    <div style="font-size:13px; color:#9bb8d3; margin-top:8px; max-width:320px; line-height:1.5;">
+      Bấm nút dưới để bật camera trước.<br>
+      • 1 tay: Xoay lõi 3D &nbsp;|&nbsp; 2 tay: Phóng to/Thu nhỏ<br>
+      • Chế độ Chuột Ảo: Di ngón trỏ + Chụm cái & trỏ để Click
+    </div>
+    <button id="startBtn" onclick="initCamera()">Bắt đầu (Bật Camera)</button>
+  </div>
+
+  <div id="hud">
+    <div>
+      <div class="title" id="modeTitle">ULTRON CORE // STANDBY</div>
+      <div class="sub" id="statusText">Đang chờ bàn tay...</div>
+    </div>
+    <div class="sub" id="clickCount">Click: 0</div>
+  </div>
+
+  <div id="cursor"></div>
+  <video id="video" playsinline></video>
+  <canvas id="canvas"></canvas>
+
+  <div id="controls">
+    <button class="btn" id="btnMode" onclick="cycleVisual()">Đổi 3D (Xanh / Cam / Não)</button>
+    <button class="btn" id="btnMouse" onclick="toggleMouseMode()">Chế độ Chuột Ảo: TẮT</button>
+    <button class="btn" id="btnCam" onclick="toggleCamBg()">Nền Camera: TẮT</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const video = document.getElementById("video");
+    const cursorEl = document.getElementById("cursor");
+    const modeTitle = document.getElementById("modeTitle");
+    const statusText = document.getElementById("statusText");
+    const clickCountEl = document.getElementById("clickCount");
+
+    let W = window.innerWidth, H = window.innerHeight;
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    // Trạng thái hệ thống
+    let visualMode = 0; // 0: Ultron Blue, 1: Ultron Orange, 2: 3D Brain
+    let mouseMode = false;
+    let showCamBg = false;
+    let rotX = 0.2, rotY = 0;
+    let scale = 1.0;
+    let prevHand = null, prevTwoDist = null;
+    let smoothX = W / 2, smoothY = H / 2;
+    let isPinching = false;
+    let clickCount = 0;
+    let latestHands = [];
+
+    // Tạo dữ liệu Bộ não 3D (Neural Graph)
+    const brainPts = [];
+    const brainEdges = [];
+    const palette = ["#00e5ff", "#ff6ec7", "#7dff8c", "#ffaa33"];
+    for (let i = 0; i < 110; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const u = Math.random() * Math.PI * 2;
+      const v = (Math.random() - 0.5) * Math.PI;
+      const r = 0.55 + Math.random() * 0.45;
+      brainPts.push({
+        x: side * (0.26 + Math.abs(Math.cos(v) * Math.cos(u)) * 0.72) * r,
+        y: Math.sin(v) * 0.72 * r,
+        z: Math.cos(v) * Math.sin(u) * 1.1 * r,
+        color: palette[i % palette.length]
+      });
+    }
+    for (let i = 0; i < brainPts.length; i++) {
+      for (let j = i + 1; j < brainPts.length; j++) {
+        const d = Math.hypot(
+          brainPts[i].x - brainPts[j].x,
+          brainPts[i].y - brainPts[j].y,
+          brainPts[i].z - brainPts[j].z
+        );
+        if (d < 0.48) brainEdges.push([i, j]);
+      }
+    }
+
+    // Tạo điểm quả cầu Ultron
+    const spherePts = [];
+    for (let lat = -60; lat <= 60; lat += 30) {
+      for (let lon = 0; lon < 360; lon += 30) {
+        const la = lat * Math.PI / 180, lo = lon * Math.PI / 180;
+        spherePts.push({
+          x: Math.cos(la) * Math.cos(lo) * 0.72,
+          y: Math.sin(la) * 0.72,
+          z: Math.cos(la) * Math.sin(lo) * 0.72
+        });
+      }
+    }
+
+    function project3D(p, s) {
+      const cx = Math.cos(rotX), sx = Math.sin(rotX);
+      const cy = Math.cos(rotY), sy = Math.sin(rotY);
+      const x1 = p.x * cy + p.z * sy;
+      const z1 = -p.x * sy + p.z * cy;
+      const y2 = p.y * cx - z1 * sx;
+      const z2 = p.y * sx + z1 * cx;
+      const fov = Math.min(W, H) * 0.65 * s;
+      const z = Math.max(0.5, z2 + 3.1);
+      const f = fov / z;
+      return { x: W / 2 + x1 * f, y: H / 2 + y2 * f, z: z2 };
+    }
+
+    function cycleVisual() {
+      visualMode = (visualMode + 1) % 3;
+      const names = ["ULTRON CORE // STANDBY", "ULTRON CORE // ACTIVE", "SECOND BRAIN 3D // NEURAL"];
+      modeTitle.textContent = names[visualMode];
+      modeTitle.style.color = visualMode === 1 ? "#ff6b2b" : "#00d4ff";
+    }
+
+    function toggleMouseMode() {
+      mouseMode = !mouseMode;
+      const btn = document.getElementById("btnMouse");
+      btn.textContent = mouseMode ? "Chế độ Chuột Ảo: BẬT" : "Chế độ Chuột Ảo: TẮT";
+      btn.classList.toggle("active", mouseMode);
+      cursorEl.style.display = mouseMode ? "block" : "none";
+      statusText.textContent = mouseMode ? "Di ngón trỏ để rê chuột • Chụm cái+trỏ để Click" : "Đang ở chế độ Xoay 3D";
+    }
+
+    function toggleCamBg() {
+      showCamBg = !showCamBg;
+      document.getElementById("btnCam").textContent = showCamBg ? "Nền Camera: BẬT" : "Nền Camera: TẮT";
+    }
+
+    function dist2D(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+    // Xử lý dữ liệu bàn tay từ MediaPipe
+    function onHandResults(results) {
+      latestHands = results.multiHandLandmarks || [];
+      if (latestHands.length === 0) {
+        prevHand = null; prevTwoDist = null;
+        if (isPinching) { isPinching = false; cursorEl.classList.remove("pinch"); }
+        return;
+      }
+
+      if (mouseMode) {
+        // Chế độ Chuột Ảo (Air Mouse)
+        const lm = latestHands[0];
+        const handSize = Math.max(0.05, dist2D(lm[0], lm[9]));
+        // Đảo ngược X vì camera trước dạng gương
+        const rawX = 1 - lm[8].x;
+        const rawY = lm[8].y;
+        const nx = Math.min(1, Math.max(0, (rawX - 0.15) / 0.70));
+        const ny = Math.min(1, Math.max(0, (rawY - 0.15) / 0.70));
+
+        smoothX = smoothX * 0.65 + (nx * W) * 0.35;
+        smoothY = smoothY * 0.65 + (ny * H) * 0.35;
+        cursorEl.style.left = smoothX + "px";
+        cursorEl.style.top = smoothY + "px";
+
+        // Highlight nút đang trỏ vào
+        document.querySelectorAll(".btn").forEach(b => b.classList.remove("hovered"));
+        const el = document.elementFromPoint(smoothX, smoothY);
+        if (el && el.classList.contains("btn")) el.classList.add("hovered");
+
+        // Chụm ngón cái (4) + ngón trỏ (8) -> Click
+        const pinchRatio = dist2D(lm[4], lm[8]) / handSize;
+        if (pinchRatio < 0.32 && !isPinching) {
+          isPinching = true;
+          cursorEl.classList.add("pinch");
+          clickCount++;
+          clickCountEl.textContent = "Click: " + clickCount;
+          if (el && el.classList.contains("btn")) el.click();
+        } else if (pinchRatio > 0.44 && isPinching) {
+          isPinching = false;
+          cursorEl.classList.remove("pinch");
+        }
+      } else {
+        // Chế độ Xoay & Phóng to 3D
+        if (latestHands.length === 1) {
+          const hx = 1 - latestHands[0][8].x;
+          const hy = latestHands[0][8].y;
+          if (prevHand) {
+            rotY += (hx - prevHand.x) * 5.5;
+            rotX += (hy - prevHand.y) * 4.5;
+          }
+          prevHand = { x: hx, y: hy };
+          prevTwoDist = null;
+          statusText.textContent = "1 tay: Đang xoay 3D";
+        } else if (latestHands.length >= 2) {
+          const d = dist2D(latestHands[0][8], latestHands[1][8]);
+          if (prevTwoDist !== null) {
+            scale = Math.min(2.0, Math.max(0.5, scale + (d - prevTwoDist) * 2.5));
+          }
+          prevTwoDist = d;
+          prevHand = null;
+          statusText.textContent = "2 tay: Phóng to / Thu nhỏ (" + Math.round(scale * 100) + "%)";
+        }
+      }
+    }
+
+    // Vòng lặp vẽ 3D Hologram
+    function render(now) {
+      const t = now * 0.001;
+      if (latestHands.length === 0 || mouseMode) rotY += 0.01;
+
+      ctx.clearRect(0, 0, W, H);
+      if (showCamBg && video.readyState >= 2) {
+        ctx.save();
+        ctx.scale(-1, 1);
+        ctx.globalAlpha = 0.28;
+        ctx.drawImage(video, -W, 0, W, H);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "#040812";
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      const cx = W / 2, cy = H / 2;
+
+      if (visualMode === 2) {
+        // Bộ não 3D Neural Graph
+        const proj = brainPts.map(p => project3D(p, scale * 1.1));
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(0, 212, 255, 0.22)";
+        ctx.beginPath();
+        for (const [i, j] of brainEdges) {
+          ctx.moveTo(proj[i].x, proj[i].y);
+          ctx.lineTo(proj[j].x, proj[j].y);
+        }
+        ctx.stroke();
+
+        for (let i = 0; i < proj.length; i++) {
+          const p = proj[i];
+          const r = Math.max(2, (p.z + 2.0) * 1.8 * scale);
+          ctx.beginPath();
+          ctx.fillStyle = brainPts[i].color;
+          ctx.shadowBlur = 12;
+          ctx.shadowColor = brainPts[i].color;
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.shadowBlur = 0;
+      } else {
+        // Lõi Ultron Xanh / Cam-Đỏ
+        const isOrange = visualMode === 1;
+        const mainCol = isOrange ? "#ff5500" : "#00d4ff";
+        const pulse = 1 + 0.04 * Math.sin(t * (isOrange ? 7 : 3));
+        const baseR = Math.min(W, H) * 0.22 * scale * pulse;
+
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = mainCol;
+        ctx.strokeStyle = mainCol;
+
+        // Các vòng tròn năng lượng xoay
+        [[1.35, 0.6, 2], [1.12, -1.0, 3], [0.88, 1.4, 2]].forEach(([mult, spd, lw]) => {
+          ctx.lineWidth = lw;
+          const r = baseR * mult;
+          for (let k = 0; k < 3; k++) {
+            const a = t * spd + (k * Math.PI * 2) / 3;
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, a, a + 1.45);
+            ctx.stroke();
+          }
+        });
+
+        // Quả cầu 3D bên trong
+        ctx.fillStyle = mainCol;
+        for (const p of spherePts) {
+          const pr = project3D(p, scale * 0.9);
+          ctx.beginPath();
+          ctx.arc(pr.x, pr.y, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Lõi chữ X khi ở chế độ Cam-Đỏ
+        if (isOrange) {
+          const cr = baseR * 0.58;
+          ctx.lineWidth = 5;
+          for (const off of [0, Math.PI / 2]) {
+            const ang = t * 1.5 + off;
+            const dx = Math.cos(ang) * cr, dy = Math.sin(ang) * cr;
+            ctx.beginPath();
+            ctx.moveTo(cx - dx, cy - dy);
+            ctx.lineTo(cx + dx, cy + dy);
+            ctx.stroke();
+          }
+        }
+        ctx.shadowBlur = 0;
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    function initCamera() {
+      document.getElementById("startOverlay").style.display = "none";
+      const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+      hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 0, // Nhẹ nhất để điện thoại chạy mượt 30fps
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.6
+      });
+      hands.onResults(onHandResults);
+
+      const cam = new Camera(video, {
+        onFrame: async () => { await hands.send({ image: video }); },
+        width: 480,
+        height: 360,
+        facingMode: "user"
+      });
+      cam.start();
+      requestAnimationFrame(render);
+    }
+  </script>
+</body>
+</html>
