@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+package com.example.handcontrol
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
@@ -34,6 +40,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
@@ -42,6 +49,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -54,19 +62,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var tts: TextToSpeech
     private var speechRecognizer: SpeechRecognizer? = null
 
-    // Trạng thái AI Voice
     private var isVoiceRunning = false
     private var isSpeaking = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val chatHistory = mutableListOf<Pair<String, String>>()
 
-    // Trạng thái Camera & MediaPipe Hand Tracking
     private var isHandRunning = false
     private var handLandmarker: HandLandmarker? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private lateinit var cameraExecutor: ExecutorService
 
-    // 2 nút/con trỏ nổi di chuyển theo 2 tay
     private lateinit var windowManager: WindowManager
     private var cursor1: View? = null
     private var cursor2: View? = null
@@ -75,7 +80,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var screenW = 1080
     private var screenH = 2280
 
-    // Chống rung & chống click lặp cho 2 tay
     private val smoothX = floatArrayOf(540f, 540f)
     private val smoothY = floatArrayOf(1000f, 1000f)
     private val isPinching = booleanArrayOf(false, false)
@@ -96,7 +100,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         val prefs = getSharedPreferences("ultron_prefs", Context.MODE_PRIVATE)
 
-        // ================== GIAO DIỆN ==================
         val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -104,7 +107,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         statusText = TextView(this).apply {
-            text = "Trạng thái: Sẵn sàng (AI miễn phí, không cần Key)"
+            text = "Trạng thái: Sẵn sàng"
             textSize = 15f
             setTextColor(Color.parseColor("#0077CC"))
             gravity = Gravity.CENTER
@@ -129,42 +132,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             prefs.edit().putString("pc_ip", ipInput.text.toString().trim()).apply()
             updateStatus("Đã lưu IP máy tính!")
         }
-
         addBtn("1. CẤP QUYỀN MICRO & CAMERA") {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA),
-                101
-            )
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA), 101)
         }
-
         addBtn("2. CẤP QUYỀN HIỂN THỊ TRÊN APP KHÁC (2 NÚT TAY)") {
             if (!Settings.canDrawOverlays(this)) {
-                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                startActivity(intent)
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             } else {
                 updateStatus("Đã có quyền hiển thị nổi!")
             }
         }
-
         addBtn("3. BẬT HỖ TRỢ TIẾP CẬN (CLICK / VUỐT)") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-
-        addBtn("4. BẬT THEO DÕI TAY (2 NÚT DI CHUYỂN)") {
-            startHandTracking()
-        }
-
-        addBtn("5. BẬT AI VOICE CHẠY NGẦM (IM LẶNG)") {
-            startVoiceLoop()
-        }
-
+        addBtn("4. BẬT THEO DÕI TAY (2 NÚT DI CHUYỂN)") { startHandTracking() }
+        addBtn("5. BẬT AI VOICE CHẠY NGẦM (IM LẶNG)") { startVoiceLoop() }
         addBtn("DỪNG TẤT CẢ") {
             stopVoiceLoop()
             stopHandTracking()
             updateStatus("Đã dừng toàn bộ.")
         }
-
         addBtn("XÓA TRÍ NHỚ AI") {
             chatHistory.clear()
             updateStatus("Đã xóa trí nhớ AI.")
@@ -172,7 +159,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         scroll.addView(layout)
         setContentView(scroll)
-
         initSpeechRecognizer()
     }
 
@@ -180,7 +166,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         runOnUiThread { statusText.text = msg }
     }
 
-    // ================== TẠO 2 NÚT NỔI DI CHUYỂN THEO 2 TAY ==================
     private fun createCursorView(colorHex: String): View {
         return View(this).apply {
             background = GradientDrawable().apply {
@@ -215,8 +200,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun setupOverlays() {
         if (!Settings.canDrawOverlays(this)) return
         removeOverlays()
-        cursor1 = createCursorView("#AA00D4FF") // Nút tay 1: Xanh Cyan
-        cursor2 = createCursorView("#AA00FF88") // Nút tay 2: Xanh lá
+        cursor1 = createCursorView("#AA00D4FF")
+        cursor2 = createCursorView("#AA00FF88")
         params1 = createOverlayParams()
         params2 = createOverlayParams()
         windowManager.addView(cursor1, params1)
@@ -230,7 +215,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         cursor2 = null
     }
 
-    // ================== CAMERA + MEDIAPIPE HAND TRACKING ==================
     private fun startHandTracking() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             updateStatus("Hãy bấm nút 1 để cấp quyền Camera trước!")
@@ -245,9 +229,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         isHandRunning = true
 
         try {
-            val baseOptions = BaseOptions.builder()
-                .setModelAssetPath("hand_landmarker.task")
-                .build()
+            val baseOptions = BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build()
             val options = HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(baseOptions)
                 .setNumHands(2)
@@ -269,11 +251,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
-
-            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                processFrame(imageProxy)
-            }
-
+            analysis.setAnalyzer(cameraExecutor) { imageProxy -> processFrame(imageProxy) }
             try {
                 cameraProvider?.unbindAll()
                 cameraProvider?.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
@@ -294,11 +272,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             bitmap.copyPixelsFromBuffer(proxy.planes[0].buffer)
             val matrix = Matrix().apply {
                 postRotate(proxy.imageInfo.rotationDegrees.toFloat())
-                postScale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f) // Lật gương camera trước
+                postScale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f)
             }
             val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-            val mpImage = BitmapImageBuilder(rotated).build()
-            handLandmarker?.detectAsync(mpImage, System.currentTimeMillis())
+            handLandmarker?.detectAsync(BitmapImageBuilder(rotated).build(), System.currentTimeMillis())
         }
     }
 
@@ -312,11 +289,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun updateSingleHandCursor(
-        idx: Int,
-        lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>?,
-        view: View?,
-        params: WindowManager.LayoutParams?,
-        normalColor: String
+        idx: Int, lm: List<NormalizedLandmark>?, view: View?, params: WindowManager.LayoutParams?, normalColor: String
     ) {
         if (view == null || params == null) return
         if (lm == null || lm.size < 21) {
@@ -327,13 +300,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val indexTip = lm[8]
         val thumbTip = lm[4]
-        val wrist = lm[0]
-        val midMcp = lm[9]
-
         val nx = ((indexTip.x() - 0.15f) / 0.70f).coerceIn(0f, 1f)
         val ny = ((indexTip.y() - 0.15f) / 0.70f).coerceIn(0f, 1f)
 
-        // Làm mượt chuyển động nút
         smoothX[idx] = smoothX[idx] * 0.65f + (nx * screenW) * 0.35f
         smoothY[idx] = smoothY[idx] * 0.65f + (ny * screenH) * 0.35f
 
@@ -341,15 +310,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         params.y = (smoothY[idx] - 32).toInt()
         view.visibility = View.VISIBLE
 
-        // Kiểm tra chụm ngón cái + ngón trỏ để Click
-        val handSize = hypot(wrist.x() - midMcp.x(), wrist.y() - midMcp.y()).coerceAtLeast(0.05f)
+        val handSize = hypot(lm[0].x() - lm[9].x(), lm[0].y() - lm[9].y()).coerceAtLeast(0.05f)
         val pinchRatio = hypot(thumbTip.x() - indexTip.x(), thumbTip.y() - indexTip.y()) / handSize
         val now = System.currentTimeMillis()
 
         val bg = view.background as? GradientDrawable
         if (pinchRatio < 0.32f && !isPinching[idx]) {
             isPinching[idx] = true
-            bg?.setColor(Color.parseColor("#EEFF6B00")) // Đổi sang màu cam khi Click
+            bg?.setColor(Color.parseColor("#EEFF6B00"))
             if (now - lastClickTime[idx] > 450) {
                 lastClickTime[idx] = now
                 sendGestureBroadcast("click", smoothX[idx], smoothY[idx])
@@ -358,7 +326,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             isPinching[idx] = false
             bg?.setColor(Color.parseColor(normalColor))
         }
-
         try { windowManager.updateViewLayout(view, params) } catch (_: Exception) {}
     }
 
@@ -371,15 +338,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun sendGestureBroadcast(action: String, x: Float = 0f, y: Float = 0f) {
-        val intent = Intent("com.example.handcontrol.ACTION_GESTURE").apply {
+        sendBroadcast(Intent("com.example.handcontrol.ACTION_GESTURE").apply {
             putExtra("cmd", action)
             putExtra("x", x)
             putExtra("y", y)
-        }
-        sendBroadcast(intent)
+        })
     }
 
-    // ================== AI VOICE CHẠY NGẦM KHÔNG TIẾNG BÍP ==================
     private fun setBeepMute(mute: Boolean) {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
@@ -394,7 +359,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.destroy()
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { updateStatus("Mic đang nghe ngầm (im lặng)...") }
+            override fun onReadyForSpeech(params: Bundle?) { updateStatus("Mic đang nghe ngầm...") }
             override fun onResults(results: Bundle?) {
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim() ?: ""
                 if (spoken.isNotEmpty()) handleVoiceCommand(spoken)
@@ -455,7 +420,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun handleVoiceCommand(spoken: String) {
         val lower = spoken.lowercase(Locale.getDefault())
-        updateStatus("Bạn nói: $spoken")
+        updateStatus("Đang xử lý...")
 
         if (lower.contains("tắt đi") || lower.contains("ngủ đi") || lower.contains("tạm biệt")) {
             isVoiceRunning = false
@@ -473,7 +438,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (lower.contains("lướt xuống") || lower.contains("vuốt xuống")) {
             sendGestureBroadcast("vuốt xuống"); scheduleRestartListening(500); return
         }
-
         askFreeAI(spoken) { reply -> speak(reply) }
     }
 
@@ -493,13 +457,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }.start()
     }
 
-        private fun askFreeAI(prompt: String, onReply: (String) -> Unit) {
-        updateStatus("AI đang suy nghĩ...")
+    private fun askFreeAI(prompt: String, onReply: (String) -> Unit) {
         Thread {
             try {
                 val conn = (URL("https://text.pollinations.ai/openai").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
                     connectTimeout = 15000
                     readTimeout = 25000
                     doOutput = true
@@ -507,7 +471,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val messages = JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "system")
-                        put("content", "Bạn là trợ lý AI tên Ultron, xưng 'mình', gọi 'bạn', trả lời cực ngắn 1-2 câu, không dùng dấu sao.")
+                        put("content", "Bạn là trợ lý AI tên Ultron, xưng 'mình', gọi 'bạn', trả lời cực ngắn 1-2 câu, tự nhiên, không dùng dấu sao.")
                     })
                     chatHistory.takeLast(4).forEach { (r, t) ->
                         put(JSONObject().apply { put("role", r); put("content", t) })
@@ -515,7 +479,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     put(JSONObject().apply { put("role", "user"); put("content", prompt) })
                 }
                 val body = JSONObject().apply {
-                    put("model", "openai")
+                    put("model", "openai-fast")
                     put("messages", messages)
                 }
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -529,11 +493,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     chatHistory.add("user" to prompt)
                     chatHistory.add("assistant" to clean)
                     runOnUiThread { onReply(clean) }
+                    return@Thread
+                }
+
+                val sys = "Trả lời ngắn gọn 1-2 câu tiếng Việt, xưng mình gọi bạn, không dùng dấu sao: "
+                val encoded = URLEncoder.encode(sys + prompt, "UTF-8")
+                val backupConn = (URL("https://text.pollinations.ai/$encoded").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    connectTimeout = 15000
+                    readTimeout = 25000
+                }
+                if (backupConn.responseCode in 200..299) {
+                    val clean = backupConn.inputStream.bufferedReader().use { it.readText() }.replace("*", "").trim()
+                    chatHistory.add("user" to prompt)
+                    chatHistory.add("assistant" to clean)
+                    runOnUiThread { onReply(clean) }
                 } else {
-                    runOnUiThread { onReply("Máy chủ AI đang bận, bạn thử nói lại nhé.") }
+                    runOnUiThread { onReply("Mạng đang hơi chập chờn, bạn nói lại nhé.") }
                 }
             } catch (_: Exception) {
-                runOnUiThread { onReply("Mạng hơi yếu, bạn kiểm tra lại Wi-Fi nhé.") }
+                runOnUiThread { onReply("Không kết nối được mạng, bạn kiểm tra lại Wi-Fi nhé.") }
             }
         }.start()
     }
@@ -558,7 +538,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speak(text: String) {
         isSpeaking = true
         setBeepMute(false)
-        updateStatus("AI: $text")
+        updateStatus("Đang trả lời...")
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ULTRON_TTS")
     }
 
