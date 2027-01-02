@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.handcontrol">
 
+    <!-- Quyền bắt buộc -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- Cho phép nhận diện giọng nói & đọc tiếng Việt trên Android 11+ -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -17,7 +21,10 @@
     </queries>
 
     <application
+        android:allowBackup="true"
         android:label="AI Voice Control"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
 
         <activity
@@ -29,12 +36,7 @@
             </intent-filter>
         </activity>
 
-        <service
-    android:name=".VoiceChatService"
-    android:enabled="true"
-    android:exported="false"
-    android:foregroundServiceType="mediaProjection" />
-
+        <!-- Dịch vụ Hỗ trợ tiếp cận (Click / Vuốt màn hình) -->
         <service
             android:name=".GestureService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
@@ -44,7 +46,8 @@
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_config" />
+                android:resource="@xml/accessibility_service_config" />
         </service>
+
     </application>
 </manifest>
