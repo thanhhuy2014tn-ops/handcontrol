@@ -30,9 +30,10 @@
         </activity>
 
         <service
-            android:name=".VoiceChatService"
-            android:foregroundServiceType="microphone"
-            android:exported="false" />
+    android:name=".VoiceChatService"
+    android:enabled="true"
+    android:exported="false"
+    android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".GestureService"
